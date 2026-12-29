@@ -7,7 +7,7 @@ import type {
   TimelineData,
   TimelineDay,
 } from '../types';
-import { getPhotoLocationsForDay } from './locations';
+import { getPhotoLocationsForDay, parseLocationList } from './locations';
 import { stripMarkdownForMedia } from './markdown';
 
 export interface CuratedEntry {
@@ -214,12 +214,30 @@ export async function renderPosterToCanvas(options: {
   const layouts = loadedEntries.map((e) => {
     const imgCount = e.loadedImgs.length;
     const imgH = imgCount === 0 ? 0 : imgCount === 1 ? 520 : 340;
+    const locs = parseLocationList(e.location);
+    let locRows = 0;
+    if (locs.length) {
+      mctx.font = '600 24px "PingFang SC", -apple-system, sans-serif';
+      let curX = 0;
+      locRows = 1;
+      for (const loc of locs) {
+        const bw = Math.min(INNER_W, mctx.measureText(`✦ ${loc}`).width + 30);
+        if (curX > 0 && curX + bw > INNER_W) {
+          locRows += 1;
+          curX = bw + 12;
+        } else {
+          curX += bw + 12;
+        }
+      }
+    }
+    const locBlockH = locRows ? locRows * 46 + 10 : 0;
+    mctx.font = '400 26px "PingFang SC", -apple-system, sans-serif';
     const lines = wrapLines(mctx, stripMarkdownForMedia(e.summary), INNER_W);
     const textH = lines.length ? lines.length * 40 + 24 : 0;
-    const cardH = 104 + imgH + (imgH ? 24 : 0) + textH + 28;
+    const cardH = 96 + locBlockH + imgH + (imgH ? 24 : 0) + textH + 28;
     const y = totalH;
     totalH += cardH + 34;
-    return { y, cardH, imgH, lines };
+    return { y, cardH, imgH, lines, locs, locBlockH };
   });
   totalH += footerH;
 
@@ -264,19 +282,48 @@ export async function renderPosterToCanvas(options: {
     const cx = PAD + 32;
     let cy = L.y + 46;
 
-    const dateLocStr = `${e.date.replace(/-/g, '.')}  ${e.weekday}${e.location ? `  ·  📍 ${e.location}` : ''}`;
+    const dateStr = `${e.date.replace(/-/g, '.')}  ${e.weekday}`;
     ctx.fillStyle = T.accent;
-    ctx.font = '700 28px "PingFang SC", -apple-system, sans-serif';
-    ctx.fillText(dateLocStr, cx, cy);
+    ctx.font = '700 30px "PingFang SC", -apple-system, sans-serif';
+    ctx.fillText(dateStr, cx, cy);
 
     if (e.day_title) {
       ctx.fillStyle = T.ink;
-      ctx.font = '700 28px "PingFang SC", -apple-system, sans-serif';
-      const dateW = ctx.measureText(`${dateLocStr}   `).width;
+      ctx.font = '700 30px "PingFang SC", -apple-system, sans-serif';
+      const dateW = ctx.measureText(`${dateStr}   `).width;
       ctx.fillText(e.day_title, cx + dateW, cy);
     }
 
-    cy += 34;
+    if (L.locs.length) {
+      cy += 22;
+      ctx.font = '600 24px "PingFang SC", -apple-system, sans-serif';
+      let lx = cx;
+      const pillH = 38;
+      for (const loc of L.locs) {
+        const label = `✦ ${loc}`;
+        const bw = Math.min(INNER_W, ctx.measureText(label).width + 30);
+        if (lx > cx && lx - cx + bw > INNER_W) {
+          lx = cx;
+          cy += pillH + 8;
+        }
+        ctx.save();
+        ctx.fillStyle = theme === 'dark' ? 'rgba(229, 181, 103, 0.14)' : 'rgba(197, 131, 37, 0.10)';
+        ctx.strokeStyle = theme === 'dark' ? 'rgba(229, 181, 103, 0.45)' : 'rgba(197, 131, 37, 0.38)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(lx, cy, bw, pillH, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = T.accent;
+        ctx.fillText(label, lx + 15, cy + 27);
+        lx += bw + 12;
+      }
+      cy += pillH + 22;
+    } else {
+      cy += 34;
+    }
     const imgs = e.loadedImgs;
     if (imgs.length === 1) {
       drawRoundedImage(ctx, imgs[0], cx, cy, INNER_W, L.imgH, 14);

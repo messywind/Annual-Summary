@@ -1151,7 +1151,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 req = json.loads(body.decode('utf-8'))
                 import beat_planner
                 aspect = req.get('aspect', '16:9')
-                max_per_slide = int(req.get('max_per_slide', 6))
+                max_per_slide = int(req.get('max_per_slide', 0))
                 scope = req.get('scope', 'all_curated')
                 bgm_path = req.get('bgm_path')
                 if bgm_path is None:

@@ -23,7 +23,7 @@ export function VideoModal({
 }: VideoModalProps) {
   const [scope, setScope] = useState('all_curated');
   const [aspect, setAspect] = useState('16:9');
-  const [maxPerSlide, setMaxPerSlide] = useState(6);
+  const [maxPerSlide, setMaxPerSlide] = useState(0);
   const [bgmPath, setBgmPath] = useState('');
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -177,9 +177,13 @@ export function VideoModal({
                 <select
                   id="videoMaxPerSlide"
                   value={String(maxPerSlide)}
-                  onChange={(e) => setMaxPerSlide(parseInt(e.target.value, 10) || 6)}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setMaxPerSlide(Number.isNaN(parsed) ? 0 : parsed);
+                  }}
                 >
-                  <option value="6">每屏最多 6 张（~1小节/屏）</option>
+                  <option value="0">不限制（单日全部照片同屏展示）</option>
+                  <option value="6">每屏最多 6 张（按屏拆分）</option>
                   <option value="4">每屏最多 4 张（节奏更紧凑）</option>
                 </select>
               </label>

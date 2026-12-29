@@ -111,6 +111,155 @@ func drawWrappedText(
     ctx.restoreGState()
 }
 
+func measureWrappedHeight(text: String, width: CGFloat, font: CTFont, lineSpacing: CGFloat = 6) -> CGFloat {
+    if text.isEmpty { return 0 }
+    var ls = lineSpacing
+    let settings: [CTParagraphStyleSetting] = [
+        CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: &ls)
+    ]
+    let pStyle = CTParagraphStyleCreate(settings, settings.count)
+    let attrs: [NSAttributedString.Key: Any] = [
+        NSAttributedString.Key(kCTFontAttributeName as String): font,
+        NSAttributedString.Key(kCTParagraphStyleAttributeName as String): pStyle
+    ]
+    let attrStr = NSAttributedString(string: text, attributes: attrs)
+    let framesetter = CTFramesetterCreateWithAttributedString(attrStr as CFAttributedString)
+    let fit = CTFramesetterSuggestFrameSizeWithConstraints(
+        framesetter,
+        CFRangeMake(0, attrStr.length),
+        nil,
+        CGSize(width: width, height: 10000),
+        nil
+    )
+    return ceil(fit.height)
+}
+
+func measureSingleLineWidth(text: String, font: CTFont) -> CGFloat {
+    let attrs: [NSAttributedString.Key: Any] = [
+        NSAttributedString.Key(kCTFontAttributeName as String): font
+    ]
+    let attrStr = NSAttributedString(string: text, attributes: attrs)
+    let line = CTLineCreateWithAttributedString(attrStr as CFAttributedString)
+    var ascent: CGFloat = 0
+    var descent: CGFloat = 0
+    var leading: CGFloat = 0
+    return CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+}
+
+func parseLocationBadges(_ raw: String) -> [String] {
+    let seps = CharacterSet(charactersIn: "、,，;；")
+    var seen = Set<String>()
+    var out: [String] = []
+    for part in raw.components(separatedBy: seps) {
+        let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !seen.contains(trimmed) {
+            seen.insert(trimmed)
+            out.append(trimmed)
+        }
+    }
+    return out
+}
+
+func drawLocationBadges(
+    ctx: CGContext,
+    locations: [String],
+    x: CGFloat,
+    topY: CGFloat,
+    maxWidth: CGFloat,
+    font: CTFont,
+    scale: CGFloat
+) -> CGFloat {
+    if locations.isEmpty { return topY }
+    let padX = 12.0 * scale
+    let padY = 6.0 * scale
+    let gapX = 8.0 * scale
+    let gapY = 9.0 * scale
+    let lineH = ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
+    let singlePillH = lineH + padY * 2
+
+    var curX = x
+    var curTop = topY
+    var currentRowH: CGFloat = 0
+
+    for loc in locations {
+        let label = "✦ \(loc)"
+        let singleW = measureSingleLineWidth(text: label, font: font)
+        let neededW = singleW + padX * 2
+
+        if neededW <= maxWidth {
+            if curX > x && (curX - x) + neededW > maxWidth {
+                curTop -= (currentRowH + gapY)
+                curX = x
+                currentRowH = 0
+            }
+            let pillRect = CGRect(x: curX, y: curTop - singlePillH, width: neededW, height: singlePillH)
+            let rr = CGPath(roundedRect: pillRect, cornerWidth: 7 * scale, cornerHeight: 7 * scale, transform: nil)
+            ctx.saveGState()
+            ctx.addPath(rr)
+            ctx.setFillColor(AMColors.withAlpha(AMColors.velvet, 0.48))
+            ctx.fillPath()
+            ctx.addPath(rr)
+            ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.58))
+            ctx.setLineWidth(1.1 * scale)
+            ctx.strokePath()
+            ctx.restoreGState()
+
+            drawWrappedText(
+                ctx: ctx,
+                text: label,
+                rect: CGRect(x: pillRect.minX + padX, y: pillRect.minY + padY - 1 * scale, width: singleW + 4 * scale, height: lineH + 4 * scale),
+                font: font,
+                color: AMColors.goldBright,
+                alignment: .left,
+                lineSpacing: 2 * scale
+            )
+
+            curX += neededW + gapX
+            currentRowH = max(currentRowH, singlePillH)
+        } else {
+            // Long location name gets its own full-width wrapped badge so it never clips
+            if curX > x {
+                curTop -= (currentRowH + gapY)
+                curX = x
+                currentRowH = 0
+            }
+            let innerW = maxWidth - padX * 2
+            let textH = max(lineH, measureWrappedHeight(text: label, width: innerW, font: font, lineSpacing: 4 * scale))
+            let pillH = textH + padY * 2
+            let pillRect = CGRect(x: x, y: curTop - pillH, width: maxWidth, height: pillH)
+            let rr = CGPath(roundedRect: pillRect, cornerWidth: 7 * scale, cornerHeight: 7 * scale, transform: nil)
+            ctx.saveGState()
+            ctx.addPath(rr)
+            ctx.setFillColor(AMColors.withAlpha(AMColors.velvet, 0.48))
+            ctx.fillPath()
+            ctx.addPath(rr)
+            ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.58))
+            ctx.setLineWidth(1.1 * scale)
+            ctx.strokePath()
+            ctx.restoreGState()
+
+            drawWrappedText(
+                ctx: ctx,
+                text: label,
+                rect: CGRect(x: pillRect.minX + padX, y: pillRect.minY + padY - 1 * scale, width: innerW, height: textH + 4 * scale),
+                font: font,
+                color: AMColors.goldBright,
+                alignment: .left,
+                lineSpacing: 4 * scale
+            )
+
+            curTop -= (pillH + gapY)
+            curX = x
+            currentRowH = 0
+        }
+    }
+
+    if currentRowH > 0 {
+        curTop -= (currentRowH + gapY)
+    }
+    return curTop
+}
+
 func drawLinearGradient(ctx: CGContext, rect: CGRect, colors: [CGColor], start: CGPoint, end: CGPoint) {
     if let grad = CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: nil) {
         ctx.saveGState()
@@ -210,9 +359,9 @@ func drawStardust(ctx: CGContext, w: CGFloat, h: CGFloat, timeSec: Double, alpha
 }
 
 // Draw image aspect-filled into rect with Ken Burns zoom
-func drawPhotoCell(ctx: CGContext, img: CGImage, rect: CGRect, zoom: CGFloat, panX: CGFloat, panY: CGFloat, scale: CGFloat, fitMode: Bool = false) {
+func drawPhotoCell(ctx: CGContext, img: CGImage, rect: CGRect, zoom: CGFloat, panX: CGFloat, panY: CGFloat, scale: CGFloat, fitMode: Bool = false, cornerRadius: CGFloat = 6) {
     ctx.saveGState()
-    let rr = CGPath(roundedRect: rect, cornerWidth: 6 * scale, cornerHeight: 6 * scale, transform: nil)
+    let rr = CGPath(roundedRect: rect, cornerWidth: cornerRadius * scale, cornerHeight: cornerRadius * scale, transform: nil)
     ctx.addPath(rr)
     ctx.clip()
 
@@ -255,8 +404,9 @@ func drawPhotoCell(ctx: CGContext, img: CGImage, rect: CGRect, zoom: CGFloat, pa
     ctx.restoreGState()
 }
 
-// Compute 1..6 photo bento rectangles inside stageRect (CG coordinates: y=0 at bottom)
+// Compute dynamic balanced bento rectangles for ANY number of photos (1..N) with zero empty holes (CG y=0 at bottom)
 func computeBentoRects(count: Int, stage: CGRect, gap: CGFloat) -> [CGRect] {
+    if count <= 0 { return [] }
     let x = stage.minX
     let y = stage.minY
     let w = stage.width
@@ -265,12 +415,29 @@ func computeBentoRects(count: Int, stage: CGRect, gap: CGFloat) -> [CGRect] {
     case 1:
         return [stage]
     case 2:
+        if h > w * 1.15 {
+            let ch = (h - gap) / 2
+            return [
+                CGRect(x: x, y: y + ch + gap, width: w, height: ch),
+                CGRect(x: x, y: y, width: w, height: ch)
+            ]
+        }
         let cw = (w - gap) / 2
         return [
             CGRect(x: x, y: y, width: cw, height: h),
             CGRect(x: x + cw + gap, y: y, width: cw, height: h)
         ]
     case 3:
+        if h > w * 1.15 {
+            let topH = h * 0.54 - gap * 0.5
+            let botH = h - topH - gap
+            let bw = (w - gap) / 2
+            return [
+                CGRect(x: x, y: y + botH + gap, width: w, height: topH),
+                CGRect(x: x, y: y, width: bw, height: botH),
+                CGRect(x: x + bw + gap, y: y, width: bw, height: botH)
+            ]
+        }
         let lw = w * 0.56 - gap * 0.5
         let rw = w - lw - gap
         let rh = (h - gap) / 2
@@ -300,17 +467,29 @@ func computeBentoRects(count: Int, stage: CGRect, gap: CGFloat) -> [CGRect] {
             CGRect(x: x + bw + gap, y: y, width: bw, height: botH),
             CGRect(x: x + (bw + gap) * 2, y: y, width: bw, height: botH)
         ]
-    default: // 6+
-        let cw = (w - gap * 2) / 3
-        let ch = (h - gap) / 2
-        return [
-            CGRect(x: x, y: y + ch + gap, width: cw, height: ch),
-            CGRect(x: x + cw + gap, y: y + ch + gap, width: cw, height: ch),
-            CGRect(x: x + (cw + gap) * 2, y: y + ch + gap, width: cw, height: ch),
-            CGRect(x: x, y: y, width: cw, height: ch),
-            CGRect(x: x + cw + gap, y: y, width: cw, height: ch),
-            CGRect(x: x + (cw + gap) * 2, y: y, width: cw, height: ch)
-        ]
+    default:
+        // Dynamic balanced rows filling 100% stage width & height for any count >= 6
+        let stageAspect = max(0.35, w / max(1, h))
+        let targetCellAspect: CGFloat = 1.15
+        let idealRows = sqrt(CGFloat(count) * targetCellAspect / stageAspect)
+        let rows = max(2, min(count, Int(round(idealRows))))
+        let baseCols = count / rows
+        let rem = count % rows
+        let rowH = (h - gap * CGFloat(rows - 1)) / CGFloat(rows)
+
+        var rects: [CGRect] = []
+        rects.reserveCapacity(count)
+        for r in 0..<rows {
+            // Top rows get the extra cell when remainder exists; CG y=0 is bottom so r=0 is top
+            let colsInRow = baseCols + (r < rem ? 1 : 0)
+            let cellW = (w - gap * CGFloat(colsInRow - 1)) / CGFloat(colsInRow)
+            let rowY = y + CGFloat(rows - 1 - r) * (rowH + gap)
+            for c in 0..<colsInRow {
+                let cellX = x + CGFloat(c) * (cellW + gap)
+                rects.append(CGRect(x: cellX, y: rowY, width: cellW, height: rowH))
+            }
+        }
+        return rects
     }
 }
 
@@ -372,19 +551,31 @@ func buildPlaybillOverlay(w: Int, h: Int, slide: SlideInput, overallProgress: CG
     drawWrappedText(ctx: ctx, text: dateStr, rect: CGRect(x: px, y: curTop - 52 * scale, width: pw, height: 52 * scale), font: dateFont, color: AMColors.ink, alignment: .left, lineSpacing: 2)
     curTop -= (isPortrait ? 52 : 60) * scale
 
-    // 3. Apple Specific Location (supports multiple locations wrapped cleanly)
-    if !slide.location.isEmpty {
-        let locFont = makeFont("PingFangSC-Medium", size: (isPortrait ? 18 : 19) * scale)
-        let locH = (slide.location.count > 18 ? 58 : 34) * scale
-        drawWrappedText(ctx: ctx, text: "📍 \(slide.location)", rect: CGRect(x: px, y: curTop - locH, width: pw, height: locH), font: locFont, color: AMColors.goldBright, alignment: .left, lineSpacing: 5)
-        curTop -= (locH + 10 * scale)
+    // 3. Apple Specific Locations — rendered as individual large gold-trimmed badges (no '、' separators)
+    let locList = parseLocationBadges(slide.location)
+    if !locList.isEmpty {
+        let locFontSize: CGFloat = isPortrait
+            ? (locList.count >= 3 ? 21 : 23) * scale
+            : (locList.count >= 4 ? 22 : 24.5) * scale
+        let locFont = makeFont("PingFangSC-Semibold", size: locFontSize)
+        curTop = drawLocationBadges(
+            ctx: ctx,
+            locations: locList,
+            x: px,
+            topY: curTop,
+            maxWidth: pw,
+            font: locFont,
+            scale: scale
+        )
+        curTop -= 6 * scale
     }
 
-    // 4. Day Title
+    // 4. Day Title (dynamically measured height so it never overlaps)
     if !slide.day_title.isEmpty {
         let titleFont = makeFont("STSongti-SC-Bold", size: (isPortrait ? 26 : 29) * scale)
-        let titleH = (slide.day_title.count > 14 ? 80 : 44) * scale
-        drawWrappedText(ctx: ctx, text: slide.day_title, rect: CGRect(x: px, y: curTop - titleH, width: pw, height: titleH), font: titleFont, color: AMColors.ink, alignment: .left, lineSpacing: 6)
+        let measuredH = measureWrappedHeight(text: slide.day_title, width: pw, font: titleFont, lineSpacing: 6 * scale)
+        let titleH = min(130 * scale, max(40 * scale, measuredH + 6 * scale))
+        drawWrappedText(ctx: ctx, text: slide.day_title, rect: CGRect(x: px, y: curTop - titleH, width: pw, height: titleH), font: titleFont, color: AMColors.ink, alignment: .left, lineSpacing: 6 * scale)
         curTop -= (titleH + 10 * scale)
     }
 
@@ -529,16 +720,17 @@ func drawMasqueradeSlideFrame(
     if !imgs.isEmpty {
         ctx.saveGState()
         ctx.setAlpha(fadeAlpha)
-        let shown = Array(imgs.prefix(6))
-        let rects = computeBentoRects(count: shown.count, stage: stageRect, gap: 10 * scale)
-        for (i, img) in shown.enumerated() {
+        let gridGap: CGFloat = imgs.count > 12 ? 6 * scale : (imgs.count > 6 ? 8 * scale : 10 * scale)
+        let cellRadius: CGFloat = imgs.count > 12 ? 4 : 6
+        let rects = computeBentoRects(count: imgs.count, stage: stageRect, gap: gridGap)
+        for (i, img) in imgs.enumerated() {
             let r = rects[i]
             let imgAsp = CGFloat(img.width) / CGFloat(img.height)
             let boxAsp = r.width / r.height
-            let useFit = (shown.count == 1) && (imgAsp / boxAsp < 0.62 || imgAsp / boxAsp > 1.65)
+            let useFit = (imgs.count == 1) && (imgAsp / boxAsp < 0.62 || imgAsp / boxAsp > 1.65)
             let panX: CGFloat = (i % 2 == 0) ? (slideProg - 0.5) : (0.5 - slideProg)
             let panY: CGFloat = (i % 3 == 0) ? (slideProg - 0.5) * 0.6 : 0.0
-            drawPhotoCell(ctx: ctx, img: img, rect: r, zoom: zoom, panX: panX, panY: panY, scale: scale, fitMode: useFit)
+            drawPhotoCell(ctx: ctx, img: img, rect: r, zoom: zoom, panX: panX, panY: panY, scale: scale, fitMode: useFit, cornerRadius: cellRadius)
         }
         ctx.restoreGState()
     }
@@ -706,7 +898,7 @@ for (idx, slide) in cfg.slides.enumerated() {
     autoreleasepool {
         let targetEndFrame = max(Int(frameIdx) + 6, Int(round(slide.end_time * Double(FPS))))
         let nFrames = targetEndFrame - Int(frameIdx)
-        let maxThumbPx = slide.images.count <= 1 ? 1600 : (slide.images.count <= 2 ? 1200 : 880)
+        let maxThumbPx = slide.images.count <= 1 ? 1600 : (slide.images.count <= 2 ? 1200 : (slide.images.count <= 6 ? 880 : (slide.images.count <= 12 ? 640 : 480)))
         let imgs = slide.images.compactMap { loadCGImage(path: $0, maxPx: maxThumbPx) }
         let overallProg = CGFloat(idx + 1) / CGFloat(max(1, totalSlides))
         let overlay = buildPlaybillOverlay(w: W, h: H, slide: slide, overallProgress: overallProg)

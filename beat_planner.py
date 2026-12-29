@@ -53,11 +53,11 @@ def get_beats_for_audio(bgm_path):
         return data
     return None
 
-def split_photos_balanced(photos, max_per_slide=6):
+def split_photos_balanced(photos, max_per_slide=0):
     n = len(photos)
     if n == 0:
         return [[]]
-    if n <= max_per_slide:
+    if max_per_slide <= 0 or n <= max_per_slide:
         return [photos]
     k = math.ceil(n / max_per_slide)
     base, rem = divmod(n, k)
@@ -94,7 +94,7 @@ def build_video_config(
     bgm_path=None,
     title=None,
     subtitle=None,
-    max_per_slide=6,
+    max_per_slide=0,
     scope='all_curated'
 ):
     with open(TIMELINE_PATH, 'r', encoding='utf-8') as f:
@@ -155,8 +155,9 @@ def build_video_config(
         act_label = ROMAN_MONTHS.get(d.get('month', 1), f"ACT · {date_str[5:7]}月")
         for ci, chunk in enumerate(chunks):
             part_label = f"{ci + 1} / {len(chunks)}" if len(chunks) > 1 else ''
-            # Weight: days with rich text or single slide get slightly more breathing room
-            base_weight = 1.0 + (0.28 if (ci == 0 and len(summary) > 40) else 0.0) + (0.15 if len(chunk) >= 4 else 0.0)
+            # Weight: days with rich text or dense photo grids get more viewing time
+            density_bonus = 0.45 if len(chunk) >= 16 else (0.30 if len(chunk) >= 9 else (0.15 if len(chunk) >= 4 else 0.0))
+            base_weight = 1.0 + (0.28 if (ci == 0 and len(summary) > 40) else 0.0) + density_bonus
             raw_slides.append({
                 'images': chunk,
                 'act': act_label,
