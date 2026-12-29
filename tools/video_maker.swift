@@ -778,140 +778,337 @@ func drawMasqueradeFrame(ctx: CGContext, rect: CGRect, scale: CGFloat, alpha: CG
     ctx.restoreGState()
 }
 
-// MARK: - Photo Cell & Xiaohongshu Waterfall Masonry Layout
+// MARK: - Exact-Aspect Justified Row / Column / Masonry Layout Engine (Zero-Crop Arbitrary N & Mixed Ratios)
 
 struct MasonryCell {
     let rect: CGRect
     let col: Int
 }
 
-// Editorial Layout Engine:
-// - 1..4 photos: aspect-aware portrait/landscape theater panels (protects tall & long photos!)
-// - 5+ photos: Xiaohongshu-style Staggered Waterfall Masonry (瀑布流) preserving each photo's natural aspect ratio while filling 100% of every column!
+// Optimal Linear Partition DP: splits `values` into `groups` contiguous non-empty slices with balanced sums.
+func partitionLinearDP(values: [CGFloat], groups: Int) -> [[Int]] {
+    let n = values.count
+    if n == 0 { return [] }
+    let k = max(1, min(groups, n))
+    if k == 1 { return [Array(0..<n)] }
+    if k == n { return (0..<n).map { [$0] } }
+
+    var pref = [CGFloat](repeating: 0, count: n + 1)
+    for i in 0..<n { pref[i + 1] = pref[i] + values[i] }
+    let target = pref[n] / CGFloat(k)
+
+    let inf = CGFloat.greatestFiniteMagnitude / 4.0
+    var dp = [[CGFloat]](repeating: [CGFloat](repeating: inf, count: n + 1), count: k + 1)
+    var split = [[Int]](repeating: [Int](repeating: 0, count: n + 1), count: k + 1)
+
+    for i in 1...n {
+        let s = pref[i]
+        let diff = s - target
+        dp[1][i] = diff * diff + 0.08 * s * s
+    }
+
+    if k >= 2 {
+        for g in 2...k {
+            for i in g...n {
+                var best = inf
+                var bestP = g - 1
+                for p in (g - 1)..<i {
+                    let s = pref[i] - pref[p]
+                    let diff = s - target
+                    let cost = dp[g - 1][p] + diff * diff + 0.08 * s * s
+                    if cost < best {
+                        best = cost
+                        bestP = p
+                    }
+                }
+                dp[g][i] = best
+                split[g][i] = bestP
+            }
+        }
+    }
+
+    var result = [[Int]](repeating: [], count: k)
+    var cur = n
+    for g in stride(from: k, through: 1, by: -1) {
+        let prev = (g == 1) ? 0 : split[g][cur]
+        result[g - 1] = Array(prev..<cur)
+        cur = prev
+    }
+    return result
+}
+
+func scoreLayoutCandidate(cells: [MasonryCell], stage: CGRect, appliedFlex: CGFloat) -> CGFloat {
+    let n = cells.count
+    if n == 0 { return -999 }
+    let stageArea = max(1, stage.width * stage.height)
+    var totalArea: CGFloat = 0
+    var minArea = CGFloat.greatestFiniteMagnitude
+    var maxArea: CGFloat = 0
+    var minDim = CGFloat.greatestFiniteMagnitude
+
+    for c in cells {
+        let a = max(0, c.rect.width) * max(0, c.rect.height)
+        totalArea += a
+        if a < minArea { minArea = a }
+        if a > maxArea { maxArea = a }
+        let d = min(c.rect.width, c.rect.height)
+        if d < minDim { minDim = d }
+    }
+
+    let coverage = min(1.0, totalArea / stageArea)
+    let avgArea = totalArea / CGFloat(n)
+    let minRatio = minArea / max(1, avgArea)
+    let maxRatio = maxArea / max(1, avgArea)
+
+    var penalty: CGFloat = appliedFlex * 0.72
+    if minRatio < 0.34 { penalty += (0.34 - minRatio) * 0.65 }
+    if maxRatio > 3.10 { penalty += (maxRatio - 3.10) * 0.12 }
+    if minDim < 56.0 { penalty += (56.0 - minDim) * 0.008 }
+    return coverage - penalty
+}
+
+// Family A: Justified Horizontal Rows (every cell preserves exact native aspect within <= 5.5% flex)
+func buildJustifiedRowsCandidate(aspects: [CGFloat], stage: CGRect, rows: Int, gap: CGFloat) -> (cells: [MasonryCell], score: CGFloat)? {
+    let n = aspects.count
+    let R = max(1, min(rows, n))
+    let rowGroups = partitionLinearDP(values: aspects, groups: R)
+
+    let maxRowItems = rowGroups.map { $0.count }.max() ?? 1
+    let maxHGap = gap * CGFloat(max(0, maxRowItems - 1))
+    if maxHGap >= stage.width * 0.72 { return nil }
+
+    let totalVGap = gap * CGFloat(max(0, R - 1))
+    if totalVGap >= stage.height * 0.65 { return nil }
+
+    let rowSums: [CGFloat] = rowGroups.map { grp in
+        max(0.08, grp.reduce(0.0) { $0 + aspects[$1] })
+    }
+    let hNatAtFullW: [CGFloat] = (0..<R).map { r in
+        let hGap = gap * CGFloat(max(0, rowGroups[r].count - 1))
+        return max(12, (stage.width - hGap) / rowSums[r])
+    }
+    let sumHNat = hNatAtFullW.reduce(0, +)
+    let HNat = sumHNat + totalVGap
+    let maxFlex: CGFloat = (n == 1) ? 0.045 : 0.055
+
+    let usedW: CGFloat
+    let rowHeights: [CGFloat]
+    let appliedFlex: CGFloat
+
+    if HNat <= stage.height {
+        let availH = max(20, stage.height - totalVGap)
+        let neededStretch = availH / max(1, sumHNat)
+        let stretch = min(1.0 + maxFlex, max(1.0, neededStretch))
+        usedW = stage.width
+        rowHeights = hNatAtFullW.map { $0 * stretch }
+        appliedFlex = stretch - 1.0
+    } else {
+        let availH = max(20, stage.height - totalVGap)
+        let neededShrink = availH / max(1, sumHNat)
+        if neededShrink >= (1.0 - maxFlex) {
+            usedW = stage.width
+            rowHeights = hNatAtFullW.map { $0 * neededShrink }
+            appliedFlex = 1.0 - neededShrink
+        } else {
+            let flexFactor: CGFloat = 1.0 - maxFlex * 0.85
+            let targetRawSum = availH / flexFactor
+            var k1: CGFloat = 0
+            var k0: CGFloat = 0
+            for r in 0..<R {
+                let hGap = gap * CGFloat(max(0, rowGroups[r].count - 1))
+                k1 += 1.0 / rowSums[r]
+                k0 += hGap / rowSums[r]
+            }
+            let solvedW = (targetRawSum + k0) / max(0.0001, k1)
+            if solvedW <= maxHGap + 36 { return nil }
+            usedW = min(stage.width, solvedW)
+            let rawAtW: [CGFloat] = (0..<R).map { r in
+                let hGap = gap * CGFloat(max(0, rowGroups[r].count - 1))
+                return max(12, (usedW - hGap) / rowSums[r])
+            }
+            let rawSum = max(1, rawAtW.reduce(0, +))
+            rowHeights = rawAtW.map { ($0 / rawSum) * availH }
+            appliedFlex = abs(1.0 - (availH / rawSum))
+        }
+    }
+
+    let usedH = min(stage.height, rowHeights.reduce(0, +) + totalVGap)
+    let baseLeft = stage.minX + (stage.width - usedW) * 0.5
+    var curTop = stage.minY + (stage.height + usedH) * 0.5
+
+    let twoRowStagger: CGFloat = (n == 2 && R == 2 && usedW < stage.width * 0.82)
+        ? min(48.0, (stage.width - usedW) * 0.30)
+        : 0.0
+
+    var results = [MasonryCell](repeating: MasonryCell(rect: stage, col: 0), count: n)
+    for r in 0..<R {
+        let grp = rowGroups[r]
+        let rh = rowHeights[r]
+        let hGap = gap * CGFloat(max(0, grp.count - 1))
+        let availRowW = max(20, usedW - hGap)
+        let rSum = rowSums[r]
+        let rowShiftX = (twoRowStagger > 0) ? (r == 0 ? -twoRowStagger : twoRowStagger) : 0.0
+        var curX = baseLeft + rowShiftX
+        for (j, idx) in grp.enumerated() {
+            let cw = (j == grp.count - 1)
+                ? max(12, baseLeft + rowShiftX + usedW - curX)
+                : round((aspects[idx] / rSum) * availRowW)
+            results[idx] = MasonryCell(rect: CGRect(x: curX, y: curTop - rh, width: cw, height: rh), col: j)
+            curX += cw + gap
+        }
+        curTop -= (rh + gap)
+    }
+
+    let sc = scoreLayoutCandidate(cells: results, stage: stage, appliedFlex: appliedFlex)
+    return (results, sc)
+}
+
+// Family B: Exact-Aspect Variable-Width Staggered Waterfall Columns (authentic masonry with ZERO aspect distortion!)
+func buildJustifiedColumnsCandidate(aspects: [CGFloat], stage: CGRect, cols: Int, gap: CGFloat, balancedDeal: Bool) -> (cells: [MasonryCell], score: CGFloat)? {
+    let n = aspects.count
+    let C = max(1, min(cols, n))
+    let invAspects = aspects.map { 1.0 / max(0.08, $0) }
+
+    let colGroups: [[Int]]
+    if !balancedDeal || C == 1 || C == n {
+        colGroups = partitionLinearDP(values: invAspects, groups: C)
+    } else {
+        var buckets = [[Int]](repeating: [], count: C)
+        var loads = [CGFloat](repeating: 0, count: C)
+        for i in 0..<n {
+            let targetCol: Int
+            if i < C {
+                targetCol = i
+            } else {
+                targetCol = loads.enumerated().min(by: { $0.element < $1.element })?.offset ?? (i % C)
+            }
+            buckets[targetCol].append(i)
+            loads[targetCol] += invAspects[i]
+        }
+        if buckets.contains(where: { $0.isEmpty }) { return nil }
+        colGroups = buckets
+    }
+
+    let maxColItems = colGroups.map { $0.count }.max() ?? 1
+    let maxVGap = gap * CGFloat(max(0, maxColItems - 1))
+    if maxVGap >= stage.height * 0.72 { return nil }
+
+    let totalHGap = gap * CGFloat(max(0, C - 1))
+    if totalHGap >= stage.width * 0.65 { return nil }
+
+    let colInvSums: [CGFloat] = colGroups.map { grp in
+        max(0.08, grp.reduce(0.0) { $0 + invAspects[$1] })
+    }
+    let wNatAtFullH: [CGFloat] = (0..<C).map { c in
+        let vGap = gap * CGFloat(max(0, colGroups[c].count - 1))
+        return max(12, (stage.height - vGap) / colInvSums[c])
+    }
+    let sumWNat = wNatAtFullH.reduce(0, +)
+    let WNat = sumWNat + totalHGap
+    let maxFlex: CGFloat = (n == 1) ? 0.045 : 0.055
+
+    let usedH: CGFloat
+    let colWidths: [CGFloat]
+    let appliedFlex: CGFloat
+
+    if WNat <= stage.width {
+        let availW = max(20, stage.width - totalHGap)
+        let neededStretch = availW / max(1, sumWNat)
+        let stretch = min(1.0 + maxFlex, max(1.0, neededStretch))
+        usedH = stage.height
+        colWidths = wNatAtFullH.map { $0 * stretch }
+        appliedFlex = stretch - 1.0
+    } else {
+        let availW = max(20, stage.width - totalHGap)
+        let neededShrink = availW / max(1, sumWNat)
+        if neededShrink >= (1.0 - maxFlex) {
+            usedH = stage.height
+            colWidths = wNatAtFullH.map { $0 * neededShrink }
+            appliedFlex = 1.0 - neededShrink
+        } else {
+            let flexFactor: CGFloat = 1.0 - maxFlex * 0.85
+            let targetRawSum = availW / flexFactor
+            var k1: CGFloat = 0
+            var k0: CGFloat = 0
+            for c in 0..<C {
+                let vGap = gap * CGFloat(max(0, colGroups[c].count - 1))
+                k1 += 1.0 / colInvSums[c]
+                k0 += vGap / colInvSums[c]
+            }
+            let solvedH = (targetRawSum + k0) / max(0.0001, k1)
+            if solvedH <= maxVGap + 36 { return nil }
+            usedH = min(stage.height, solvedH)
+            let rawAtH: [CGFloat] = (0..<C).map { c in
+                let vGap = gap * CGFloat(max(0, colGroups[c].count - 1))
+                return max(12, (usedH - vGap) / colInvSums[c])
+            }
+            let rawSum = max(1, rawAtH.reduce(0, +))
+            colWidths = rawAtH.map { ($0 / rawSum) * availW }
+            appliedFlex = abs(1.0 - (availW / rawSum))
+        }
+    }
+
+    let usedW = min(stage.width, colWidths.reduce(0, +) + totalHGap)
+    var curX = stage.minX + (stage.width - usedW) * 0.5
+    let topY = stage.minY + (stage.height + usedH) * 0.5
+
+    var results = [MasonryCell](repeating: MasonryCell(rect: stage, col: 0), count: n)
+    for c in 0..<C {
+        let grp = colGroups[c]
+        let cw = colWidths[c]
+        let vGap = gap * CGFloat(max(0, grp.count - 1))
+        let availColH = max(20, usedH - vGap)
+        let cSum = colInvSums[c]
+        var curTop = topY
+        for (k, idx) in grp.enumerated() {
+            let ch = (k == grp.count - 1)
+                ? max(12, curTop - (topY - usedH))
+                : round((invAspects[idx] / cSum) * availColH)
+            results[idx] = MasonryCell(rect: CGRect(x: curX, y: curTop - ch, width: cw, height: ch), col: c)
+            curTop -= (ch + gap)
+        }
+        curX += cw + gap
+    }
+
+    let sc = scoreLayoutCandidate(cells: results, stage: stage, appliedFlex: appliedFlex)
+    return (results, sc)
+}
+
 func computeWaterfallOrBentoCells(images: [CGImage], stage: CGRect, gap: CGFloat) -> [MasonryCell] {
     let count = images.count
     if count <= 0 { return [] }
-    let x = stage.minX
-    let y = stage.minY
-    let w = stage.width
-    let h = stage.height
-    let aspects = images.map { CGFloat($0.width) / max(1, CGFloat($0.height)) }
-    let avgAsp = aspects.reduce(0, +) / CGFloat(count)
-    let portraitCount = aspects.filter { $0 < 0.88 }.count
-    let isStagePortrait = h > w * 1.12
+    let aspects = images.map { img -> CGFloat in
+        let raw = CGFloat(img.width) / max(1, CGFloat(img.height))
+        return min(2.65, max(0.38, raw))
+    }
 
-    switch count {
-    case 1:
-        return [MasonryCell(rect: stage, col: 0)]
-    case 2:
-        if isStagePortrait || (avgAsp > 1.38 && portraitCount == 0) {
-            let ch = (h - gap) / 2
-            return [
-                MasonryCell(rect: CGRect(x: x, y: y + ch + gap, width: w, height: ch), col: 0),
-                MasonryCell(rect: CGRect(x: x, y: y, width: w, height: ch), col: 0)
-            ]
+    let maxGroups = min(count, 8)
+    var bestCells: [MasonryCell] = [MasonryCell(rect: stage, col: 0)]
+    var bestScore: CGFloat = -9999
+
+    for r in 1...maxGroups {
+        if let cand = buildJustifiedRowsCandidate(aspects: aspects, stage: stage, rows: r, gap: gap),
+           cand.score > bestScore {
+            bestScore = cand.score
+            bestCells = cand.cells
         }
-        let cw = (w - gap) / 2
-        return [
-            MasonryCell(rect: CGRect(x: x, y: y, width: cw, height: h), col: 0),
-            MasonryCell(rect: CGRect(x: x + cw + gap, y: y, width: cw, height: h), col: 1)
-        ]
-    case 3:
-        if !isStagePortrait && portraitCount >= 2 {
-            let cw = (w - gap * 2) / 3
-            return (0..<3).map { i in
-                MasonryCell(rect: CGRect(x: x + CGFloat(i) * (cw + gap), y: y, width: cw, height: h), col: i)
+    }
+    for c in 1...maxGroups {
+        if let cand = buildJustifiedColumnsCandidate(aspects: aspects, stage: stage, cols: c, gap: gap, balancedDeal: false),
+           cand.score > bestScore {
+            bestScore = cand.score
+            bestCells = cand.cells
+        }
+        if count >= 4 && c >= 2 {
+            if let cand = buildJustifiedColumnsCandidate(aspects: aspects, stage: stage, cols: c, gap: gap, balancedDeal: true),
+               cand.score > bestScore {
+                bestScore = cand.score
+                bestCells = cand.cells
             }
         }
-        if isStagePortrait {
-            let topH = h * 0.54 - gap * 0.5
-            let botH = h - topH - gap
-            let bw = (w - gap) / 2
-            return [
-                MasonryCell(rect: CGRect(x: x, y: y + botH + gap, width: w, height: topH), col: 0),
-                MasonryCell(rect: CGRect(x: x, y: y, width: bw, height: botH), col: 0),
-                MasonryCell(rect: CGRect(x: x + bw + gap, y: y, width: bw, height: botH), col: 1)
-            ]
-        }
-        let lw = aspects[0] < 0.9 ? (w * 0.44 - gap * 0.5) : (w * 0.56 - gap * 0.5)
-        let rw = w - lw - gap
-        let rh = (h - gap) / 2
-        return [
-            MasonryCell(rect: CGRect(x: x, y: y, width: lw, height: h), col: 0),
-            MasonryCell(rect: CGRect(x: x + lw + gap, y: y + rh + gap, width: rw, height: rh), col: 1),
-            MasonryCell(rect: CGRect(x: x + lw + gap, y: y, width: rw, height: rh), col: 1)
-        ]
-    case 4:
-        if !isStagePortrait && portraitCount >= 3 {
-            let cw = (w - gap * 3) / 4
-            return (0..<4).map { i in
-                MasonryCell(rect: CGRect(x: x + CGFloat(i) * (cw + gap), y: y, width: cw, height: h), col: i)
-            }
-        }
-        // 2-column staggered waterfall even for 4 mixed photos!
-        return buildWaterfallColumns(aspects: aspects, stage: stage, cols: 2, gap: gap)
-    default:
-        // Xiaohongshu Waterfall Masonry for 5..30+ photos!
-        let cols: Int
-        if isStagePortrait {
-            cols = count <= 8 ? 2 : (count <= 16 ? 3 : 4)
-        } else {
-            if count <= 8 { cols = 3 }
-            else if count <= 15 { cols = 4 }
-            else if count <= 24 { cols = 5 }
-            else { cols = 6 }
-        }
-        return buildWaterfallColumns(aspects: aspects, stage: stage, cols: cols, gap: gap)
-    }
-}
-
-func buildWaterfallColumns(aspects: [CGFloat], stage: CGRect, cols: Int, gap: CGFloat) -> [MasonryCell] {
-    let n = aspects.count
-    let safeCols = max(2, min(cols, n))
-    let colW = (stage.width - gap * CGFloat(safeCols - 1)) / CGFloat(safeCols)
-
-    // Assign each photo to the currently shortest column using natural card height (clamped gently so no extreme strip crushes neighbors)
-    var colItems = [[(idx: Int, rawH: CGFloat)]](repeating: [], count: safeCols)
-    var colHeights = [CGFloat](repeating: 0, count: safeCols)
-
-    for (i, asp) in aspects.enumerated() {
-        let clampedAsp = max(0.58, min(1.58, asp))
-        // Add subtle organic rhythm (+-7%) when all photos have identical aspect ratio so columns still stagger like Xiaohongshu!
-        let rhythm: CGFloat = 1.0 + CGFloat((i % 3) - 1) * 0.08
-        let cardH = (colW / clampedAsp) * rhythm
-
-        // First fill 1 item per column so no column is ever empty, then greedy shortest-column
-        let targetCol: Int
-        if i < safeCols {
-            targetCol = i
-        } else {
-            targetCol = colHeights.enumerated().min(by: { $0.element < $1.element })?.offset ?? (i % safeCols)
-        }
-        colItems[targetCol].append((idx: i, rawH: cardH))
-        colHeights[targetCol] += cardH + gap
     }
 
-    // Normalize each column vertically so every column spans 100% of stage.height cleanly from top to bottom!
-    var results = [MasonryCell](repeating: MasonryCell(rect: stage, col: 0), count: n)
-    for c in 0..<safeCols {
-        let items = colItems[c]
-        if items.isEmpty { continue }
-        let totalGap = gap * CGFloat(max(0, items.count - 1))
-        let availH = max(40, stage.height - totalGap)
-        let rawSum = max(1, items.reduce(0.0) { $0 + $1.rawH })
-        let colX = stage.minX + CGFloat(c) * (colW + gap)
-
-        var curTop = stage.maxY
-        for (k, entry) in items.enumerated() {
-            let hScaled = (k == items.count - 1)
-                ? max(20, curTop - stage.minY)
-                : round((entry.rawH / rawSum) * availH)
-            let cellRect = CGRect(x: colX, y: curTop - hScaled, width: colW, height: hScaled)
-            results[entry.idx] = MasonryCell(rect: cellRect, col: c)
-            curTop -= (hScaled + gap)
-        }
-    }
-    return results
+    return bestCells
 }
 
 func drawPhotoCell(
@@ -1530,11 +1727,11 @@ func drawCurtainCard(
 
     let titleFont = makeFont("STSongti-SC-Black", size: 70 * scale)
     let subFont = makeFont("STSongti-SC-Bold", size: 28 * scale)
-    let statFont = makeFont("STSongti-SC-Regular", size: 22 * scale)
+    let statFont = makeFont("STSongti-SC-Bold", size: 23.5 * scale)
 
     drawWrappedText(ctx: ctx, text: title, rect: CGRect(x: w * 0.08, y: centerY - 22 * scale, width: w * 0.84, height: 120 * scale), font: titleFont, color: AMColors.withAlpha(AMColors.ink, alpha), alignment: .center, lineSpacing: 10)
     drawWrappedText(ctx: ctx, text: subtitle, rect: CGRect(x: w * 0.10, y: centerY - 106 * scale, width: w * 0.80, height: 70 * scale), font: subFont, color: AMColors.withAlpha(AMColors.goldBright, alpha), alignment: .center, lineSpacing: 6)
-    drawWrappedText(ctx: ctx, text: stats, rect: CGRect(x: w * 0.10, y: centerY - 186 * scale, width: w * 0.80, height: 75 * scale), font: statFont, color: AMColors.withAlpha(AMColors.muted, alpha), alignment: .center, lineSpacing: 6)
+    drawWrappedText(ctx: ctx, text: stats, rect: CGRect(x: w * 0.08, y: centerY - 226 * scale, width: w * 0.84, height: 115 * scale), font: statFont, color: AMColors.withAlpha(AMColors.ink, 0.82 * alpha), alignment: .center, lineSpacing: 8)
 
     // 4. Theatrical Crimson Velvet Drapes parting at intro start / closing at outro end
     let drapeOpen: CGFloat
@@ -1569,7 +1766,7 @@ func drawCurtainCard(
     }
 }
 
-// MARK: - Persistent Theater Slide Frame (Zero Flicker Cross-Transition + Dynamic Ave Mujica Stage FX!)
+// MARK: - Persistent Theater Slide Frame (Zero-Lag Beat Cut + Full-Completeness Justified Gallery!)
 
 func drawStagePhotosOnly(
     ctx: CGContext,
@@ -1577,49 +1774,37 @@ func drawStagePhotosOnly(
     cells: [MasonryCell],
     stageRect: CGRect,
     slideProg: CGFloat,
-    transEase: CGFloat,
+    impactScale: CGFloat,
     zoom: CGFloat,
     scale: CGFloat,
     alpha: CGFloat
 ) {
     if imgs.isEmpty || alpha <= 0.005 { return }
     ctx.saveGState()
-    ctx.clip(to: stageRect)
+    let stageClip = CGPath(roundedRect: stageRect, cornerWidth: 9 * scale, cornerHeight: 9 * scale, transform: nil)
+    ctx.addPath(stageClip)
+    ctx.clip()
     ctx.setAlpha(alpha)
 
-    // Expressive staggered glide + column parallax drift
-    let slideEnterDX = (1.0 - transEase) * 24.0 * scale
-    let cellRadius: CGFloat = imgs.count > 12 ? 5 : 7
+    // Instantaneous Frame-0 beat-punch scale settle centered on stageRect (100% visible on Frame 0!)
+    if abs(impactScale - 1.0) > 0.0005 {
+        ctx.translateBy(x: stageRect.midX, y: stageRect.midY)
+        ctx.scaleBy(x: impactScale, y: impactScale)
+        ctx.translateBy(x: -stageRect.midX, y: -stageRect.midY)
+    }
+
+    let cellRadius: CGFloat = imgs.count > 14 ? 4.5 : (imgs.count > 8 ? 5.5 : 7.0)
 
     for (i, img) in imgs.enumerated() {
-        let cell = cells[i]
-        var r = cell.rect
-
-        // Column-staggered entrance & gentle vertical waterfall parallax
-        let colDelay = min(0.45, CGFloat(cell.col) * 0.07)
-        let localT = min(1.0, max(0.0, (transEase - colDelay) / max(0.2, 1.0 - colDelay)))
-        let colEase = 1.0 - pow(1.0 - localT, 2.5)
-        let parallaxY = (imgs.count >= 5)
-            ? ((cell.col % 2 == 0 ? 1.0 : -1.0) * (slideProg - 0.5) * 8.0 * scale)
-            : 0.0
-        r = r.offsetBy(dx: slideEnterDX + (1.0 - colEase) * 14.0 * scale, dy: parallaxY + (1.0 - colEase) * (-10.0 * scale))
-
+        let r = cells[i].rect
         let imgAsp = CGFloat(img.width) / max(1, CGFloat(img.height))
         let boxAsp = r.width / max(1, r.height)
         let ratioMismatch = imgAsp / max(0.01, boxAsp)
-        let useFit: Bool
-        if imgs.count == 1 {
-            useFit = (ratioMismatch < 0.72 || ratioMismatch > 1.50)
-        } else if imgs.count <= 4 {
-            useFit = (ratioMismatch < 0.62 || ratioMismatch > 1.65)
-        } else if imgs.count <= 8 {
-            useFit = (ratioMismatch < 0.50 || ratioMismatch > 1.90)
-        } else {
-            useFit = (ratioMismatch < 0.40 || ratioMismatch > 2.30)
-        }
+        // Whenever an extreme scrolling screenshot or panorama differs >9% from cell aspect, fit 100% of it!
+        let useFit = (ratioMismatch < 0.91 || ratioMismatch > 1.10)
 
-        let panX: CGFloat = (i % 2 == 0) ? (slideProg - 0.5) : (0.5 - slideProg)
-        let panY: CGFloat = (i % 3 == 0) ? (slideProg - 0.5) * 0.6 : 0.0
+        let panX: CGFloat = (i % 2 == 0) ? (slideProg - 0.5) * 0.5 : (0.5 - slideProg) * 0.5
+        let panY: CGFloat = (i % 3 == 0) ? (slideProg - 0.5) * 0.35 : 0.0
         drawPhotoCell(ctx: ctx, img: img, rect: r, zoom: zoom, panX: panX, panY: panY, scale: scale, fitMode: useFit, cornerRadius: cellRadius)
     }
     ctx.restoreGState()
@@ -1634,8 +1819,6 @@ func drawMasqueradeSlideFrame(
     imgs: [CGImage],
     cells: [MasonryCell],
     contentOverlay: CGImage?,
-    prevStageSnap: CGImage?,
-    prevContentOverlay: CGImage?,
     slideProg: CGFloat,
     elapsedSec: Double,
     continuousCursor: CGFloat,
@@ -1648,10 +1831,14 @@ func drawMasqueradeSlideFrame(
     let M = computeLayoutMetrics(w: w, h: h)
     let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
 
-    // Smooth cross-transition curve (0 -> 1 over first 0.25s; persistent theater stage stays 100% solid!)
-    let transDur = min(0.26, max(0.12, (slide.end_time - slide.start_time) * 0.34))
-    let rawTrans = CGFloat(min(1.0, max(0.0, elapsedSec / transDur)))
-    let transEase = rawTrans * rawTrans * (3.0 - 2.0 * rawTrans) // smoothstep
+    // Razor-sharp beat-locked impact settle (0 -> 1 over 0.15s; 100% photo visibility on Frame 0 so ZERO lag!)
+    let settleDur = 0.15
+    let rawSettle = CGFloat(min(1.0, max(0.0, elapsedSec / settleDur)))
+    let settleEase = 1.0 - pow(1.0 - rawSettle, 3.0)
+
+    let fxDur = min(0.28, max(0.14, (slide.end_time - slide.start_time) * 0.35))
+    let rawFx = CGFloat(min(1.0, max(0.0, elapsedSec / fxDur)))
+    let fxEase = rawFx * rawFx * (3.0 - 2.0 * rawFx)
 
     // 1. Solid Persistent Abyssal Masquerade Backdrop (NEVER fades to black between slides!)
     drawLinearGradient(
@@ -1667,7 +1854,7 @@ func drawMasqueradeSlideFrame(
         let ih = CGFloat(first.height)
         let s = max(w / iw, h / ih) * 1.1
         ctx.saveGState()
-        ctx.setAlpha(0.13 * transEase)
+        ctx.setAlpha(0.13)
         ctx.draw(first, in: CGRect(x: (w - iw * s) / 2, y: (h - ih * s) / 2, width: iw * s, height: ih * s))
         ctx.restoreGState()
     } else {
@@ -1703,13 +1890,24 @@ func drawMasqueradeSlideFrame(
         scale: scale
     )
     if imgs.isEmpty {
-        // Large rotating astrolabe behind 0-photo literary spotlight card
         drawClockworkGear(ctx: ctx, center: CGPoint(x: w * 0.5, y: h * 0.54), radius: min(w, h) * 0.36, teeth: 28, rotation: gearAngle * 0.7, color: AMColors.goldBright, alpha: 0.13, scale: scale)
     }
     drawCrescentMoon(ctx: ctx, center: CGPoint(x: w - 68 * scale, y: h - 66 * scale), radius: 22 * scale, tilt: -0.4, alpha: 0.55 + 0.30 * beatFlash, scale: scale)
 
-    // 2. Persistent Right Playbill Panel Backdrop (when current slide has photos)
+    // 2. Persistent Right Playbill Panel Backdrop & Stage Gallery Mat (when current slide has photos)
+    let stageRect = M.stageRect
     if !imgs.isEmpty {
+        let srr = CGPath(roundedRect: stageRect, cornerWidth: 9 * scale, cornerHeight: 9 * scale, transform: nil)
+        ctx.saveGState()
+        ctx.addPath(srr)
+        ctx.setFillColor(AMColors.withAlpha(AMColors.obsidian, 0.52))
+        ctx.fillPath()
+        ctx.addPath(srr)
+        ctx.setStrokeColor(AMColors.withAlpha(AMColors.gold, 0.24))
+        ctx.setLineWidth(1.0 * scale)
+        ctx.strokePath()
+        ctx.restoreGState()
+
         let panelRect = M.panelRect
         let prr = CGPath(roundedRect: panelRect, cornerWidth: 10 * scale, cornerHeight: 10 * scale, transform: nil)
         ctx.saveGState()
@@ -1722,7 +1920,6 @@ func drawMasqueradeSlideFrame(
         ctx.strokePath()
         ctx.restoreGState()
 
-        // Subtle rotating small gear watermark inside bottom-right of playbill panel
         ctx.saveGState()
         ctx.addPath(prr)
         ctx.clip()
@@ -1733,20 +1930,10 @@ func drawMasqueradeSlideFrame(
         ctx.fill(CGRect(x: panelRect.minX, y: panelRect.minY + 18 * scale, width: 4.0 * scale, height: panelRect.height - 36 * scale))
     }
 
-    // 3. Flicker-Free Photo Stage Cross-Dissolve + Staggered Waterfall Motion!
-    let stageRect = M.stageRect
-    let punch = beatFlash * (slide.is_drop == true ? 0.055 : 0.036)
-    let zoom = 1.0 + 0.050 * slideProg + punch
-
-    // Draw outgoing slide's stage snapshot underneath during cross-transition so brightness NEVER drops!
-    if rawTrans < 0.999, let prevSnap = prevStageSnap, !imgs.isEmpty {
-        ctx.saveGState()
-        ctx.clip(to: stageRect)
-        ctx.setAlpha(1.0 - transEase)
-        let exitShift = -transEase * 18.0 * scale
-        ctx.draw(prevSnap, in: CGRect(x: exitShift, y: 0, width: w, height: h))
-        ctx.restoreGState()
-    }
+    // 3. Instant Frame-0 Beat-Locked Photo Stage + Gentle 1.4% Breathing Motion (maximizes image completeness!)
+    let punchAmp: CGFloat = (slide.is_drop == true) ? 0.028 : (slide.energy >= 0.24 ? 0.017 : 0.010)
+    let impactScale = 1.0 + punchAmp * (1.0 - settleEase)
+    let zoom = 1.0 + 0.014 * slideProg
 
     drawStagePhotosOnly(
         ctx: ctx,
@@ -1754,18 +1941,18 @@ func drawMasqueradeSlideFrame(
         cells: cells,
         stageRect: stageRect,
         slideProg: slideProg,
-        transEase: transEase,
+        impactScale: impactScale,
         zoom: zoom,
         scale: scale,
-        alpha: prevStageSnap != nil ? transEase : 1.0
+        alpha: 1.0
     )
 
     // 4. Expressive Ave Mujica Drop Shockwave & Diagonal Crimson-Gold Light Slash!
-    if (slide.is_drop == true || slide.month_changed == true) && rawTrans < 1.0 {
+    if (slide.is_drop == true || slide.month_changed == true) && rawFx < 1.0 {
         let targetBox = imgs.isEmpty ? M.literaryCardRect : stageRect
-        let sweepX = targetBox.minX + (targetBox.width + 220 * scale) * transEase - 110 * scale
+        let sweepX = targetBox.minX + (targetBox.width + 220 * scale) * fxEase - 110 * scale
         let beamW = 160 * scale
-        let sweepAlpha = (1.0 - rawTrans) * (slide.is_drop == true ? 0.45 : 0.28)
+        let sweepAlpha = (1.0 - rawFx) * (slide.is_drop == true ? 0.45 : 0.28)
         let beamRect = CGRect(x: sweepX - beamW / 2, y: targetBox.minY, width: beamW, height: targetBox.height)
         ctx.saveGState()
         ctx.clip(to: targetBox)
@@ -1782,12 +1969,11 @@ func drawMasqueradeSlideFrame(
         )
         ctx.restoreGState()
 
-        // Expanding golden astrolabe shockwave ring on major chorus / staccato drops!
         if slide.is_drop == true {
-            let ringR = min(targetBox.width, targetBox.height) * (0.15 + 0.55 * transEase)
+            let ringR = min(targetBox.width, targetBox.height) * (0.15 + 0.55 * fxEase)
             ctx.saveGState()
             ctx.clip(to: targetBox)
-            ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, (1.0 - rawTrans) * 0.55))
+            ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, (1.0 - rawFx) * 0.55))
             ctx.setLineWidth(2.4 * scale)
             ctx.strokeEllipse(in: CGRect(x: targetBox.midX - ringR, y: targetBox.midY - ringR, width: ringR * 2, height: ringR * 2))
             ctx.restoreGState()
@@ -1797,24 +1983,17 @@ func drawMasqueradeSlideFrame(
     if beatFlash > 0.02 {
         let rimRect = imgs.isEmpty ? M.literaryCardRect : stageRect
         ctx.saveGState()
-        ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.72 * beatFlash))
+        ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.75 * beatFlash))
         ctx.setLineWidth((slide.is_drop == true ? 6.5 : 4.0) * scale)
         ctx.stroke(rimRect)
         ctx.restoreGState()
     }
 
-    // 5. Cross-fade Playbill text content smoothly without touching the persistent panel or outer frame!
-    if rawTrans < 0.999, let prevOv = prevContentOverlay, !imgs.isEmpty {
-        ctx.saveGState()
-        ctx.clip(to: M.panelRect)
-        ctx.setAlpha((1.0 - transEase) * 0.85)
-        ctx.draw(prevOv, in: fullRect)
-        ctx.restoreGState()
-    }
+    // 5. Instant Playbill text settle (visible immediately on Frame 0, zero ghost lag!)
     if let ov = contentOverlay {
         ctx.saveGState()
-        ctx.setAlpha(prevContentOverlay != nil ? transEase : 1.0)
-        let textLiftY = (1.0 - transEase) * (-8.0 * scale)
+        ctx.setAlpha(0.84 + 0.16 * settleEase)
+        let textLiftY = (1.0 - settleEase) * (-4.5 * scale)
         ctx.draw(ov, in: CGRect(x: 0, y: textLiftY, width: w, height: h))
         ctx.restoreGState()
     }
@@ -1839,17 +2018,6 @@ func drawMasqueradeSlideFrame(
         ctx.setFillColor(AMColors.withAlpha(AMColors.voidBg, 1.0 - edgeCurtainFade))
         ctx.fill(fullRect)
     }
-}
-
-// Render a clean snapshot of the current slide's settled photo stage for zero-flicker cross-dissolve into the next slide
-func renderStageSnapshot(w: Int, h: Int, imgs: [CGImage], cells: [MasonryCell], stageRect: CGRect, scale: CGFloat) -> CGImage? {
-    if imgs.isEmpty { return nil }
-    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-        return nil
-    }
-    ctx.clear(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
-    drawStagePhotosOnly(ctx: ctx, imgs: imgs, cells: cells, stageRect: stageRect, slideProg: 1.0, transEase: 1.0, zoom: 1.05, scale: scale, alpha: 1.0)
-    return ctx.makeImage()
 }
 
 func mixAudio(videoUrl: URL, audioUrl: URL, finalUrl: URL) -> Bool {
@@ -2007,29 +2175,24 @@ for f in 0..<introEndFrame {
 print("PROGRESS 4")
 fflush(stdout)
 
-// 2. Flicker-Free Beat-Synced Slides with Continuous Scrolling Date Timeline & Waterfall Masonry
+// 2. Beat-Locked Zero-Lag Slides with Continuous Scrolling Date Timeline & Exact-Aspect Justified Packing
 let totalSlides = cfg.slides.count
 let layoutM = computeLayoutMetrics(w: CGFloat(W), h: CGFloat(H))
 let globalScale = min(CGFloat(W), CGFloat(H)) / 1080.0
-var prevStageSnapshot: CGImage? = nil
-var prevContentOv: CGImage? = nil
 
 for (idx, slide) in cfg.slides.enumerated() {
-    var nextStageSnap: CGImage? = nil
-    var nextContentOv: CGImage? = nil
-
     autoreleasepool {
-        let targetEndFrame = max(Int(frameIdx) + 6, Int(round(slide.end_time * Double(FPS))))
+        let targetEndFrame = max(Int(frameIdx) + 1, Int(round(slide.end_time * Double(FPS))))
         let nFrames = targetEndFrame - Int(frameIdx)
         let maxThumbPx = slide.images.count <= 1 ? 1600 : (slide.images.count <= 2 ? 1200 : (slide.images.count <= 6 ? 880 : (slide.images.count <= 14 ? 640 : 480)))
         let imgs = slide.images.compactMap { loadCGImage(path: $0, maxPx: maxThumbPx) }
-        let gridGap: CGFloat = imgs.count > 14 ? 5.5 * globalScale : (imgs.count >= 5 ? 7.5 * globalScale : 10.0 * globalScale)
+        let gridGap: CGFloat = imgs.count > 14 ? 5.5 * globalScale : (imgs.count >= 5 ? 7.0 * globalScale : 9.0 * globalScale)
         let cells = computeWaterfallOrBentoCells(images: imgs, stage: layoutM.stageRect, gap: gridGap)
         let contentOverlay = buildPlaybillContentOverlay(w: W, h: H, slide: slide)
 
         let dur = max(0.2, slide.end_time - slide.start_time)
-        let scrollWindow = min(0.46, max(0.18, dur * 0.42))
-        let flashFrames = max(1, Int((slide.is_drop == true ? 0.32 : 0.20) * Double(FPS)))
+        let scrollWindow = min(0.38, max(0.16, dur * 0.38))
+        let flashFrames = max(1, Int((slide.is_drop == true ? 0.26 : 0.16) * Double(FPS)))
         let edgeFadeFrames = max(1, Int(0.35 * Double(FPS)))
 
         for f in 0..<nFrames {
@@ -2037,7 +2200,6 @@ for (idx, slide) in cfg.slides.enumerated() {
             let elapsed = Double(f) / Double(FPS)
 
             // Only fade from black on slide 0 entrance, and fade to black on the final slide's exit to outro!
-            // Between days (0 -> 1 -> ... -> N-1), edgeFade is ALWAYS 1.0 — ZERO black flashes!
             var edgeFade: CGFloat = 1.0
             if idx == 0 && f < edgeFadeFrames {
                 edgeFade = CGFloat(f + 1) / CGFloat(edgeFadeFrames)
@@ -2045,7 +2207,6 @@ for (idx, slide) in cfg.slides.enumerated() {
                 edgeFade = CGFloat(nFrames - f) / CGFloat(edgeFadeFrames)
             }
 
-            // Silky continuous timeline scroll coordinate: glides from (idx - 1) to idx with quintic ease-out + subtle steady clock drift
             let scrollRaw = CGFloat(min(1.0, max(0.0, elapsed / scrollWindow)))
             let scrollEase = 1.0 - pow(1.0 - scrollRaw, 3.5)
             let continuousCursor: CGFloat = idx == 0
@@ -2066,8 +2227,6 @@ for (idx, slide) in cfg.slides.enumerated() {
                     imgs: imgs,
                     cells: cells,
                     contentOverlay: contentOverlay,
-                    prevStageSnap: prevStageSnapshot,
-                    prevContentOverlay: prevContentOv,
                     slideProg: prog,
                     elapsedSec: elapsed,
                     continuousCursor: continuousCursor,
@@ -2077,13 +2236,7 @@ for (idx, slide) in cfg.slides.enumerated() {
                 )
             }
         }
-
-        nextStageSnap = renderStageSnapshot(w: W, h: H, imgs: imgs, cells: cells, stageRect: layoutM.stageRect, scale: globalScale)
-        nextContentOv = imgs.isEmpty ? nil : contentOverlay
     }
-
-    prevStageSnapshot = nextStageSnap
-    prevContentOv = nextContentOv
 
     if (idx + 1) % 5 == 0 || idx == totalSlides - 1 {
         let pct = 4 + Int(Double(idx + 1) / Double(max(1, totalSlides)) * 86.0)

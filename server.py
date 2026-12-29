@@ -281,6 +281,8 @@ def build_markdown_export():
     ]
     for date in sorted(data.get('days', {}).keys()):
         d = data['days'][date]
+        if d.get('hidden'):
+            continue
         title = (d.get('title') or '').strip()
         text = (d.get('text') or '').strip()
         loc = (d.get('location') or '').strip()

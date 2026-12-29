@@ -7,7 +7,7 @@ import type {
   TimelineData,
   TimelineDay,
 } from '../types';
-import { getPhotoLocationsForDay, parseLocationList } from './locations';
+import { parseLocationList } from './locations';
 import { stripMarkdownForMedia } from './markdown';
 
 export interface CuratedEntry {
@@ -73,8 +73,8 @@ export function collectCuratedEntries(
       if (pool.length <= 2) chosen = pool;
       else chosen = [pool[0], pool[Math.floor(pool.length / 2)]];
     }
-    const photoLocs = getPhotoLocationsForDay(d, dj.starred);
-    const resolvedLoc = (dj.location || '').trim() || photoLocs[0] || '';
+    // STRICT RULE: Only show location if user explicitly filled it in journal (never auto-fill!)
+    const resolvedLoc = (dj.location || '').trim();
     return {
       date: d.date,
       weekday: d.weekday,
