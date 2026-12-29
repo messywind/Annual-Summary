@@ -28,6 +28,7 @@ export interface DayCardProps {
   onUploadFiles: (date: string, files: File[]) => void;
   onPasteButton: (date: string) => void;
   onOpenTrash: (date: string) => void;
+  onDeleteDay: (date: string) => void;
   onJournalChange: (date: string, patch: Partial<DayJournal>, immediate?: boolean) => void;
   onJournalBlur: (date: string) => void;
   onDragTileStart: (date: string, id: string) => void;
@@ -57,6 +58,7 @@ export const DayCard = React.memo(function DayCard({
   onUploadFiles,
   onPasteButton,
   onOpenTrash,
+  onDeleteDay,
   onJournalChange,
   onJournalBlur,
   onDragTileStart,
@@ -246,6 +248,26 @@ export const DayCard = React.memo(function DayCard({
                 }}
               >
                 🗑️ 已删 ({trashCount})
+              </button>
+            )}
+            {day.total_count === 0 && (
+              <button
+                type="button"
+                className="day-add-btn day-delete-btn"
+                title="删除这个无照片的日期节点及其文字记录"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const label = journal.title ? `「${journal.title}」` : '';
+                  if (
+                    window.confirm(
+                      `确定删除 ${day.date} ${label} 吗？\n删除后将从时间轴和视频中移除该无图日期及其文字记录。`,
+                    )
+                  ) {
+                    onDeleteDay(day.date);
+                  }
+                }}
+              >
+                ✕ 删除当天
               </button>
             )}
           </span>

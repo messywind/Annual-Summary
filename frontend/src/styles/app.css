@@ -329,6 +329,16 @@ body {
   background: #fee2e2;
   color: #991b1b;
 }
+.day-delete-btn {
+  border-color: #fecaca;
+  background: #fff5f5;
+  color: #b91c1c;
+}
+.day-delete-btn:hover {
+  border-color: #dc2626;
+  background: #fee2e2;
+  color: #991b1b;
+}
 
 .trash-modal-card {
   width: min(960px, 94vw);

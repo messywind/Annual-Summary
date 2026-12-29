@@ -214,6 +214,16 @@ def load_journal():
     with JOURNAL_LOCK:
         return _read_journal_unlocked()
 
+
+def delete_journal_day(date):
+    with JOURNAL_LOCK:
+        conn = _get_db()
+        conn.execute('DELETE FROM days WHERE date = ?', (date,))
+        conn.commit()
+        conn.close()
+        snap = _read_journal_unlocked()
+        _mirror_json_unlocked(snap)
+
 def save_journal_day(date, title, text, starred, location=''):
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     with JOURNAL_LOCK:
@@ -840,6 +850,33 @@ class ReviewHandler(BaseHTTPRequestHandler):
                             json.dump(TIMELINE_CACHE, f, ensure_ascii=False)
                         os.replace(tmp, TIMELINE_PATH)
                 self.send_json({'ok': True, 'count': len(restored_items), 'items': restored_items})
+            except Exception as e:
+                self.send_json({'ok': False, 'error': str(e)}, status=500)
+            return
+
+        if path == '/api/delete-day':
+            try:
+                req = json.loads(body.decode('utf-8'))
+                date_str = (req.get('date') or '').strip()
+                if not date_str:
+                    self.send_json({'ok': False, 'error': 'Missing date'}, status=400)
+                    return
+                with TIMELINE_LOCK:
+                    if TIMELINE_CACHE is None:
+                        load_timeline()
+                    target_day = next((d for d in TIMELINE_CACHE['days'] if d['date'] == date_str), None)
+                    if target_day and target_day.get('total_count', 0) > 0:
+                        self.send_json({'ok': False, 'error': '该日期仍有照片，请先删除照片后再删除日期'}, status=400)
+                        return
+                    if target_day:
+                        TIMELINE_CACHE['days'] = [d for d in TIMELINE_CACHE['days'] if d['date'] != date_str]
+                        TIMELINE_CACHE['stats']['total_days'] = len(TIMELINE_CACHE['days'])
+                        tmp = TIMELINE_PATH + '.tmp'
+                        with open(tmp, 'w', encoding='utf-8') as f:
+                            json.dump(TIMELINE_CACHE, f, ensure_ascii=False)
+                        os.replace(tmp, TIMELINE_PATH)
+                delete_journal_day(date_str)
+                self.send_json({'ok': True, 'date': date_str})
             except Exception as e:
                 self.send_json({'ok': False, 'error': str(e)}, status=500)
             return

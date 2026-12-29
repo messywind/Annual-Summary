@@ -201,6 +201,17 @@ export async function addCustomDayApi(
   return res.json();
 }
 
+export async function deleteDayApi(
+  date: string,
+): Promise<{ ok: boolean; date?: string; error?: string }> {
+  const res = await fetch('/api/delete-day', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date }),
+  });
+  return res.json();
+}
+
 export async function reorderDayApi(
   date: string,
   dayIds: string[],

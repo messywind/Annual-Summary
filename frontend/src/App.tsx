@@ -3,6 +3,7 @@ import {
   addCustomDayApi,
   beaconJournalDay,
   beaconJournalMeta,
+  deleteDayApi,
   deletePhotoApi,
   deletePhotosBatchApi,
   fetchInitialData,
@@ -910,6 +911,44 @@ export function App() {
     [showNoticeToast],
   );
 
+  const handleDeleteDay = useCallback(
+    async (date: string) => {
+      if (daySaveTimersRef.current[date]) {
+        window.clearTimeout(daySaveTimersRef.current[date]);
+        delete daySaveTimersRef.current[date];
+      }
+      dirtyDaysRef.current.delete(date);
+
+      const data = await deleteDayApi(date);
+      if (!data.ok) {
+        window.alert(`删除日期失败：${data.error || '未知错误'}`);
+        return;
+      }
+
+      setTimeline((prev) => {
+        if (!prev) return prev;
+        const nextDays = prev.days.filter((d) => d.date !== date);
+        return {
+          ...prev,
+          days: nextDays,
+          stats: { ...prev.stats, total_days: nextDays.length },
+        };
+      });
+
+      setJournal((prev) => {
+        const nextDays = { ...prev.days };
+        delete nextDays[date];
+        const nextJournal = { ...prev, days: nextDays };
+        journalRef.current = nextJournal;
+        return nextJournal;
+      });
+
+      setActiveDate((prev) => (prev === date ? null : prev));
+      showNoticeToast(`🗑️ 已删除无图日期 ${date}`);
+    },
+    [showNoticeToast],
+  );
+
   const handleDragTileStart = useCallback((date: string, id: string) => {
     setDraggingTile({ date, id });
   }, []);
@@ -1037,6 +1076,7 @@ export function App() {
           onUploadFiles={(date, files) => void handleUploadFiles(date, files)}
           onPasteButton={(date) => void handlePasteButton(date)}
           onOpenTrash={setTrashModalDate}
+          onDeleteDay={(date) => void handleDeleteDay(date)}
           onJournalChange={handleJournalChange}
           onJournalBlur={handleJournalBlur}
           onDragTileStart={handleDragTileStart}
