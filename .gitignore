@@ -16,3 +16,8 @@ __pycache__/
 .DS_Store
 ._*
 *.tmp
+
+# Frontend dependencies & Vite cache (built static assets in web/ are committed for zero-Node runtime)
+frontend/node_modules/
+frontend/.vite/
+frontend/dist/

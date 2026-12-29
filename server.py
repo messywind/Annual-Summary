@@ -550,13 +550,23 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self.send_file_stream(fp, content_type='video/mp4', download_name=dl)
             return
 
-        # Static web files
+        # Static web files (built from frontend/ into web/)
         rel = 'index.html' if path == '/' else path.lstrip('/')
         fp = os.path.normpath(os.path.join(WEB_DIR, rel))
-        if not fp.startswith(WEB_DIR) or not os.path.isfile(fp):
-            self.send_error(404, 'Not found')
+        if not fp.startswith(WEB_DIR):
+            self.send_error(403, 'Forbidden')
             return
-        self.send_file_stream(fp)
+        if os.path.isfile(fp):
+            cache_sec = 31536000 if rel.startswith('assets/') else 0
+            self.send_file_stream(fp, cache_sec=cache_sec)
+            return
+        # SPA fallback for client-side routes (non-API paths without file extensions)
+        if not path.startswith('/api/') and '.' not in os.path.basename(rel):
+            index_fp = os.path.join(WEB_DIR, 'index.html')
+            if os.path.isfile(index_fp):
+                self.send_file_stream(index_fp, content_type='text/html; charset=utf-8', cache_sec=0)
+                return
+        self.send_error(404, 'Not found')
 
     def do_POST(self):
         parsed = urlparse(self.path)
