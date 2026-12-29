@@ -4,6 +4,10 @@ export interface AppConfig {
   title?: string;
   subtitle?: string;
   footer?: string;
+  outro_title?: string;
+  outro_subtitle?: string;
+  outro_stats?: string;
+  default_bgm?: string;
   photos_dir?: string;
 }
 
@@ -27,6 +31,7 @@ export interface TimelineDay {
   month: number;
   weekday: string;
   total_count: number;
+  custom?: boolean;
   top_tags?: string[];
   apple_locations?: string[];
   day: MediaItem[];
@@ -58,6 +63,9 @@ export interface JournalMeta {
   title?: string;
   subtitle?: string;
   footer?: string;
+  outro_title?: string;
+  outro_subtitle?: string;
+  outro_stats?: string;
 }
 
 export interface JournalData {

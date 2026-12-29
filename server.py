@@ -47,14 +47,57 @@ THUMB_SEMA = threading.Semaphore(4)
 JOURNAL_LOCK = threading.Lock()
 VIDEO_JOBS = {}
 
+def _journal_nonempty_dates():
+    dates = set()
+    try:
+        j = load_journal()
+        for dt, d in (j.get('days') or {}).items():
+            if (d.get('title') or '').strip() or (d.get('text') or '').strip() or (d.get('location') or '').strip():
+                dates.add(dt)
+    except Exception:
+        pass
+    return dates
+
+
+def _ensure_journal_days_in_timeline(data):
+    """Ensure every day with written journal content stays visible in timeline even if all its photos were deleted."""
+    if not data or 'days' not in data:
+        return data
+    existing = {d['date'] for d in data['days']}
+    weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+    added = False
+    for dt_str in sorted(_journal_nonempty_dates()):
+        if dt_str not in existing and re.match(rf'^{YEAR}-\d{{2}}-\d{{2}}$', dt_str):
+            dt_obj = datetime.strptime(dt_str, '%Y-%m-%d')
+            data['days'].append({
+                'date': dt_str,
+                'month': int(dt_str[5:7]),
+                'weekday': weekdays[dt_obj.weekday()],
+                'top_tags': ['文字记录'],
+                'total_count': 0,
+                'custom': True,
+                'day': [],
+                'night': [],
+            })
+            existing.add(dt_str)
+            added = True
+    if added:
+        data['days'].sort(key=lambda x: x['date'])
+        data.setdefault('stats', {})['total_days'] = len(data['days'])
+    return data
+
+
 def load_timeline():
     global TIMELINE_CACHE, ITEM_MAP
     if not os.path.exists(TIMELINE_PATH):
-        TIMELINE_CACHE = {'stats': {'total_days': 0, 'total_items': 0, 'photos': 0, 'videos': 0, 'places': []}, 'days': []}
+        TIMELINE_CACHE = _ensure_journal_days_in_timeline(
+            {'stats': {'total_days': 0, 'total_items': 0, 'photos': 0, 'videos': 0, 'places': []}, 'days': []}
+        )
         ITEM_MAP = {}
         return TIMELINE_CACHE
     with open(TIMELINE_PATH, 'r', encoding='utf-8') as f:
         data = json.load(f)
+    _ensure_journal_days_in_timeline(data)
     m = {}
     for d in data.get('days', []):
         for it in d.get('day', []):
@@ -478,12 +521,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 'title': CFG.get('title', ''),
                 'subtitle': CFG.get('subtitle', ''),
                 'footer': CFG.get('footer', ''),
+                'outro_title': CFG.get('outro_title', ''),
+                'outro_subtitle': CFG.get('outro_subtitle', ''),
+                'outro_stats': CFG.get('outro_stats', ''),
+                'default_bgm': CFG.get('default_bgm', ''),
                 'photos_dir': PHOTOS_DIR,
             })
             return
 
         if path == '/api/timeline':
             data = TIMELINE_CACHE or load_timeline()
+            _ensure_journal_days_in_timeline(data)
             self.send_json(data)
             return
 
@@ -970,13 +1018,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     if deleted_records:
                         DELETED_BATCHES[batch_id] = deleted_records
                     if TIMELINE_CACHE and deleted_ids:
+                        journaled_dates = _journal_nonempty_dates()
                         new_days = []
                         for d in TIMELINE_CACHE['days']:
                             if d['date'] in affected_dates:
                                 d['day'] = [x for x in d['day'] if x['id'] not in deleted_ids]
                                 d['night'] = [x for x in d['night'] if x['id'] not in deleted_ids]
                                 d['total_count'] = len(d['day']) + len(d['night'])
-                            if d['total_count'] > 0 or d.get('custom'):
+                            if d['total_count'] > 0 or d.get('custom') or d['date'] in journaled_dates:
+                                if d['total_count'] == 0:
+                                    d['custom'] = True
                                 new_days.append(d)
                         TIMELINE_CACHE['days'] = new_days
                         TIMELINE_CACHE['stats']['total_days'] = len(new_days)
@@ -1059,13 +1110,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     DELETED_HISTORY[item_id] = {'item': dict(it), 'trash_path': dst}
                     del ITEM_MAP[item_id]
                     if TIMELINE_CACHE:
+                        journaled_dates = _journal_nonempty_dates()
                         new_days = []
                         for d in TIMELINE_CACHE['days']:
                             if d['date'] == it['date']:
                                 d['day'] = [x for x in d['day'] if x['id'] != item_id]
                                 d['night'] = [x for x in d['night'] if x['id'] != item_id]
                                 d['total_count'] = len(d['day']) + len(d['night'])
-                            if d['total_count'] > 0 or d.get('custom'):
+                            if d['total_count'] > 0 or d.get('custom') or d['date'] in journaled_dates:
+                                if d['total_count'] == 0:
+                                    d['custom'] = True
                                 new_days.append(d)
                         TIMELINE_CACHE['days'] = new_days
                         TIMELINE_CACHE['stats']['total_days'] = len(new_days)
@@ -1169,6 +1223,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     bgm_path=bgm_path,
                     title=(req.get('title') or '').strip() or None,
                     subtitle=(req.get('subtitle') or '').strip() or None,
+                    outro_title=(req.get('outro_title') or '').strip() or None,
+                    outro_subtitle=(req.get('outro_subtitle') or '').strip() or None,
+                    outro_stats=(req.get('outro_stats') or '').strip() or None,
                     max_per_slide=max_per_slide,
                     scope=scope,
                 )

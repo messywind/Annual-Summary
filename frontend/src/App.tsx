@@ -29,7 +29,6 @@ import { TrashModal } from './components/modals/TrashModal';
 import { VideoModal } from './components/modals/VideoModal';
 import type {
   AppConfig,
-  BgmItem,
   DayJournal,
   FilterMode,
   JournalData,
@@ -52,7 +51,6 @@ export function App() {
   });
   const [timeline, setTimeline] = useState<TimelineData | null>(null);
   const [journal, setJournal] = useState<JournalData>({ meta: {}, days: {} });
-  const [bgmList, setBgmList] = useState<BgmItem[]>([]);
   const [trashCounts, setTrashCounts] = useState<Record<string, number>>({});
 
   // Filters & view state
@@ -140,10 +138,17 @@ export function App() {
               '光影为序，记录这一年的每一次出发与相遇',
             footer:
               data.journal.meta.footer || data.config.footer || `${yr} · 感谢这一年的每一刻`,
+            outro_title:
+              data.journal.meta.outro_title || data.config.outro_title || `${yr} · 终幕致谢`,
+            outro_subtitle:
+              data.journal.meta.outro_subtitle ||
+              data.config.outro_subtitle ||
+              '愿下一幕的星光与旅程，依然炽热',
+            outro_stats:
+              data.journal.meta.outro_stats || data.config.outro_stats || `未完待续 · ${yr + 1} 见`,
           },
           days: data.journal.days || {},
         });
-        setBgmList(data.bgmList);
         setTrashCounts(data.trashCounts);
       })
       .catch(() => {
@@ -312,7 +317,10 @@ export function App() {
   }, []);
 
   const updateMetaField = useCallback(
-    (key: 'title' | 'subtitle' | 'footer', val: string) => {
+    (
+      key: 'title' | 'subtitle' | 'footer' | 'outro_title' | 'outro_subtitle' | 'outro_stats',
+      val: string,
+    ) => {
       setJournal((prev) => {
         const nextMeta = { ...prev.meta, [key]: val };
         journalRef.current = { ...prev, meta: nextMeta };
@@ -484,14 +492,25 @@ export function App() {
             if (d.date !== date) return d;
             const dayArr = d.day.filter((x) => x.id !== itemId);
             const nightArr = d.night.filter((x) => x.id !== itemId);
+            const nextCount = dayArr.length + nightArr.length;
             return {
               ...d,
               day: dayArr,
               night: nightArr,
-              total_count: dayArr.length + nightArr.length,
+              total_count: nextCount,
+              custom: nextCount === 0 ? true : d.custom,
             };
           })
-          .filter((d) => d.total_count > 0);
+          .filter((d) => {
+            if (d.total_count > 0 || d.custom) return true;
+            const djCur = journalRef.current.days[d.date];
+            return !!(
+              djCur &&
+              ((djCur.title || '').trim() ||
+                (djCur.text || '').trim() ||
+                (djCur.location || '').trim())
+            );
+          });
         const nextPhotos = Math.max(0, (prev.stats.photos || 1) - 1);
         return {
           ...prev,
@@ -649,9 +668,24 @@ export function App() {
             const nightArr = d.night.filter((x) => !deletedSet.has(x.id));
             const nextCount = dayArr.length + nightArr.length;
             if (nextCount !== d.total_count) affectedDates.add(d.date);
-            return { ...d, day: dayArr, night: nightArr, total_count: nextCount };
+            return {
+              ...d,
+              day: dayArr,
+              night: nightArr,
+              total_count: nextCount,
+              custom: nextCount === 0 ? true : d.custom,
+            };
           })
-          .filter((d) => d.total_count > 0);
+          .filter((d) => {
+            if (d.total_count > 0 || d.custom) return true;
+            const djCur = journalRef.current.days[d.date];
+            return !!(
+              djCur &&
+              ((djCur.title || '').trim() ||
+                (djCur.text || '').trim() ||
+                (djCur.location || '').trim())
+            );
+          });
         const nextPhotos = Math.max(0, (prev.stats.photos || 0) - deletedSet.size);
         return {
           ...prev,
@@ -1077,12 +1111,24 @@ export function App() {
       <VideoModal
         open={videoOpen}
         year={year}
-        title={journal.meta.title || config.title || `我的 ${year} 年度总结`}
-        subtitle={journal.meta.subtitle || config.subtitle || ''}
-        bgmList={bgmList}
-        onAddBgm={(item) =>
-          setBgmList((prev) => (prev.some((x) => x.path === item.path) ? prev : [...prev, item]))
+        title={journal.meta.title ?? config.title ?? `我的 ${year} 年度总结`}
+        subtitle={
+          journal.meta.subtitle ??
+          config.subtitle ??
+          '光影为序，记录这一年的每一次出发与相遇'
         }
+        outroTitle={journal.meta.outro_title ?? config.outro_title ?? `${year} · 终幕致谢`}
+        outroSubtitle={
+          journal.meta.outro_subtitle ??
+          config.outro_subtitle ??
+          '愿下一幕的星光与旅程，依然炽热'
+        }
+        outroStats={journal.meta.outro_stats ?? config.outro_stats ?? `未完待续 · ${year + 1} 见`}
+        onTitleChange={(val) => updateMetaField('title', val)}
+        onSubtitleChange={(val) => updateMetaField('subtitle', val)}
+        onOutroTitleChange={(val) => updateMetaField('outro_title', val)}
+        onOutroSubtitleChange={(val) => updateMetaField('outro_subtitle', val)}
+        onOutroStatsChange={(val) => updateMetaField('outro_stats', val)}
         onClose={() => setVideoOpen(false)}
       />
 

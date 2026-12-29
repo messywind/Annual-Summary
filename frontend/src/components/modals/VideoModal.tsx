@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { pollVideoJobApi, startVideoExportApi, uploadBgmApi } from '../../api/client';
-import type { BgmItem } from '../../types';
+import { pollVideoJobApi, startVideoExportApi } from '../../api/client';
 
 interface VideoModalProps {
   open: boolean;
   year: number;
   title: string;
   subtitle: string;
-  bgmList: BgmItem[];
-  onAddBgm: (item: BgmItem) => void;
+  outroTitle: string;
+  outroSubtitle: string;
+  outroStats: string;
+  onTitleChange: (val: string) => void;
+  onSubtitleChange: (val: string) => void;
+  onOutroTitleChange: (val: string) => void;
+  onOutroSubtitleChange: (val: string) => void;
+  onOutroStatsChange: (val: string) => void;
   onClose: () => void;
 }
 
@@ -17,26 +22,25 @@ export function VideoModal({
   year,
   title,
   subtitle,
-  bgmList,
-  onAddBgm,
+  outroTitle,
+  outroSubtitle,
+  outroStats,
+  onTitleChange,
+  onSubtitleChange,
+  onOutroTitleChange,
+  onOutroSubtitleChange,
+  onOutroStatsChange,
   onClose,
 }: VideoModalProps) {
   const [scope, setScope] = useState('all_curated');
   const [aspect, setAspect] = useState('16:9');
   const [maxPerSlide, setMaxPerSlide] = useState(0);
-  const [bgmPath, setBgmPath] = useState('');
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [status, setStatus] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [downloadFilename, setDownloadFilename] = useState('');
   const pollTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!bgmPath && bgmList.length > 0) {
-      setBgmPath(bgmList[0].path);
-    }
-  }, [bgmList, bgmPath]);
 
   useEffect(() => {
     return () => {
@@ -57,7 +61,7 @@ export function VideoModal({
     setProgress(3);
     setVideoUrl('');
     setDownloadFilename('');
-    setStatus('正在分析 BGM 真实鼓点并编排全量分镜…');
+    setStatus('正在按《天球(そら)のMúsica》精编小节强拍编排全量分镜…');
 
     try {
       const data = await startVideoExportApi({
@@ -66,7 +70,9 @@ export function VideoModal({
         max_per_slide: maxPerSlide,
         title: title.trim() || `我的 ${year} 年度总结`,
         subtitle: subtitle.trim(),
-        bgm_path: bgmPath,
+        outro_title: outroTitle.trim() || `${year} · 终幕致谢`,
+        outro_subtitle: outroSubtitle.trim(),
+        outro_stats: outroStats.trim(),
       });
 
       if (!data.ok || !data.job_id) {
@@ -77,7 +83,7 @@ export function VideoModal({
 
       const sm = data.summary || {};
       setStatus(
-        `已锁定 ${sm.days || ''} 天 / ${sm.photos || ''} 张照片 → ${sm.slides || ''} 个卡点镜头（${sm.bpm || ''} BPM），开始硬件渲染…`,
+        `已锁定 ${sm.days || ''} 天 / ${sm.photos || ''} 张照片 → ${sm.slides || ''} 个小节正拍镜头（${sm.bpm || 195.6} BPM），开始硬件渲染…`,
       );
 
       const jobId = data.job_id;
@@ -123,15 +129,6 @@ export function VideoModal({
     }
   };
 
-  const handleUploadBgm = async (file: File | undefined) => {
-    if (!file) return;
-    const data = await uploadBgmApi(file);
-    if (data.ok && data.path && data.name) {
-      onAddBgm({ path: data.path, name: data.name });
-      setBgmPath(data.path);
-    }
-  };
-
   return (
     <div id="videoModal" className="modal" role="dialog" aria-modal="true">
       <div className="modal-backdrop" onClick={onClose} />
@@ -140,7 +137,7 @@ export function VideoModal({
           <div>
             <h2>🎬 {year} 年度总结 · 博客剧场风卡点视频</h2>
             <p className="muted">
-              复刻 Ave Mujica 暗夜假面剧场视觉 + 真实 BGM 鼓点卡点，全量收录每天照片、具体地点与总结文字
+              暗夜假面剧场视觉 + 底部日子时间线转场 + 精编 195.6 BPM 小节正拍卡点，全量收录有图与纯文字记录
             </p>
           </div>
           <button type="button" className="modal-close" onClick={onClose}>
@@ -149,6 +146,13 @@ export function VideoModal({
         </div>
         <div className="studio-body">
           <div className="studio-controls">
+            <div className="locked-bgm-card">
+              <div className="locked-bgm-title">🎵 Ave Mujica - 天球(そら)のMúsica</div>
+              <div className="locked-bgm-meta">
+                已锁定精编卡点轨 · 195.60 BPM · 主副歌爆点 &amp; 3连休止重击毫秒对齐
+              </div>
+            </div>
+
             <label className="field">
               <span>收录范围（全量）</span>
               <select
@@ -160,6 +164,7 @@ export function VideoModal({
                 <option value="journaled">仅收录已写标题/总结文字的日期</option>
               </select>
             </label>
+
             <div className="field-row">
               <label className="field">
                 <span>画面比例</span>
@@ -188,30 +193,56 @@ export function VideoModal({
                 </select>
               </label>
             </div>
+
+            <div className="studio-section-divider">开场幕布文字（自动保存）</div>
             <label className="field">
-              <span>背景音乐 BGM（自动检测鼓点卡点）</span>
-              <select
-                id="videoBgm"
-                value={bgmPath}
-                onChange={(e) => setBgmPath(e.target.value)}
-              >
-                <option value="">无背景音乐（静音）</option>
-                {bgmList.map((it) => (
-                  <option key={it.path} value={it.path}>
-                    {it.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>或上传替换其他音频 (.mp3 / .m4a)</span>
+              <span>开头主标题</span>
               <input
-                id="videoBgmUpload"
-                type="file"
-                accept="audio/*"
-                onChange={(e) => handleUploadBgm(e.target.files?.[0])}
+                type="text"
+                value={title}
+                onChange={(e) => onTitleChange(e.target.value)}
+                placeholder={`我的 ${year} 年度总结`}
               />
             </label>
+            <label className="field">
+              <span>开头副标题</span>
+              <input
+                type="text"
+                value={subtitle}
+                onChange={(e) => onSubtitleChange(e.target.value)}
+                placeholder="光影为序，记录这一年的每一次出发与相遇"
+              />
+            </label>
+
+            <div className="studio-section-divider">终幕致谢文字（自动保存）</div>
+            <label className="field">
+              <span>结尾主标题</span>
+              <input
+                type="text"
+                value={outroTitle}
+                onChange={(e) => onOutroTitleChange(e.target.value)}
+                placeholder={`${year} · 终幕致谢`}
+              />
+            </label>
+            <label className="field">
+              <span>结尾副标题</span>
+              <input
+                type="text"
+                value={outroSubtitle}
+                onChange={(e) => onOutroSubtitleChange(e.target.value)}
+                placeholder="愿下一幕的星光与旅程，依然炽热"
+              />
+            </label>
+            <label className="field">
+              <span>结尾落款</span>
+              <input
+                type="text"
+                value={outroStats}
+                onChange={(e) => onOutroStatsChange(e.target.value)}
+                placeholder={`未完待续 · ${year + 1} 见`}
+              />
+            </label>
+
             <div className="studio-btn-row">
               <button
                 id="btnStartVideo"
@@ -253,7 +284,7 @@ export function VideoModal({
               <video id="videoPlayer" src={videoUrl} controls playsInline />
             ) : (
               <div id="videoPlaceholder" className="preview-placeholder">
-                配置好参数后点击「开始一键剪辑 MP4」，渲染完毕可在此直接播放和下载
+                确认开场与终幕文字后点击「开始全量卡点剪辑 MP4」，渲染完毕可在此直接播放和下载
               </div>
             )}
           </div>

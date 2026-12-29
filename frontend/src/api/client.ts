@@ -243,7 +243,10 @@ export async function startVideoExportApi(payload: {
   max_per_slide: number;
   title: string;
   subtitle: string;
-  bgm_path: string;
+  outro_title: string;
+  outro_subtitle: string;
+  outro_stats: string;
+  bgm_path?: string;
 }): Promise<{
   ok: boolean;
   job_id?: string;
