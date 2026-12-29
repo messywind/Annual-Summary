@@ -58,13 +58,11 @@ ROMAN_MONTHS = {
 }
 
 
-def strip_markdown(text):
+def prepare_summary_for_video(text):
+    """Preserve Markdown links [label](url) and **bold** for rich CoreText rendering (blue + ↗)."""
     if not text:
         return ''
-    s = re.sub(r'\[([^\]]+)\]\((https?:\/\/[^\s)]+|www\.[^\s)]+)\)', r'\1', text)
-    s = re.sub(r'\*\*([^*]+)\*\*', r'\1', s)
-    s = re.sub(r'https?:\/\/[^\s]+', '', s)
-    return re.sub(r'\n{3,}', '\n\n', s).strip()
+    return re.sub(r'\n{3,}', '\n\n', text).strip()
 
 
 def resolve_bgm_path(bgm_path=None):
@@ -296,7 +294,7 @@ def build_video_config(
         if dj.get('hidden'):
             continue
         day_title = (dj.get('title') or '').strip()
-        summary = strip_markdown(dj.get('text') or '')
+        summary = prepare_summary_for_video(dj.get('text') or '')
         loc = (dj.get('location') or '').strip()
         if not loc and d.get('apple_locations'):
             loc = d['apple_locations'][0]

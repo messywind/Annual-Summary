@@ -96,7 +96,7 @@ export interface VideoJob {
   error?: string;
 }
 
-export type FilterMode = 'all' | 'journaled' | 'starred' | 'hidden';
+export type FilterMode = 'all' | 'journaled' | 'starred' | 'text_only' | 'hidden';
 
 export type PosterScope = 'journaled' | 'journaled_or_starred' | 'auto_year';
 export type PosterTheme = 'warm' | 'dark' | 'clean';

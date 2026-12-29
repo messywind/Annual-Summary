@@ -8,6 +8,7 @@ interface TopBarProps {
   saveStatus: SaveStatus;
   monthCounts: Array<{ month: number; count: number }>;
   filter: FilterMode;
+  textOnlyCount: number;
   hiddenCount: number;
   onFilterChange: (f: FilterMode) => void;
   search: string;
@@ -30,6 +31,7 @@ export function TopBar({
   saveStatus,
   monthCounts,
   filter,
+  textOnlyCount,
   hiddenCount,
   onFilterChange,
   search,
@@ -119,6 +121,14 @@ export function TopBar({
               onClick={() => onFilterChange('starred')}
             >
               已精选图
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${filter === 'text_only' ? ' active' : ''}`}
+              onClick={() => onFilterChange('text_only')}
+              title="筛选没有照片但写有文字/标题/地点的日期"
+            >
+              无图文字{textOnlyCount > 0 ? ` (${textOnlyCount})` : ''}
             </button>
             {(hiddenCount > 0 || filter === 'hidden') && (
               <button

@@ -984,19 +984,40 @@ export function App() {
     return `${st?.total_days || 0} 天 · ${st?.photos || 0} 张 ${year} 照片 · 已记录 ${journaledDays} 天 · 已精选 ${starredCount} 张`;
   }, [loading, timeline, journal.days, year]);
 
-  const hiddenCount = useMemo(() => {
-    let cnt = 0;
+  const { hiddenCount, textOnlyCount } = useMemo(() => {
+    let hCnt = 0;
+    let tCnt = 0;
     for (const d of timeline?.days || []) {
-      if (journal.days[d.date]?.hidden) cnt++;
+      const dj = journal.days[d.date];
+      if (dj?.hidden) {
+        hCnt++;
+      } else if (
+        d.total_count === 0 &&
+        dj &&
+        ((dj.title || '').trim() || (dj.text || '').trim() || (dj.location || '').trim())
+      ) {
+        tCnt++;
+      }
     }
-    return cnt;
+    return { hiddenCount: hCnt, textOnlyCount: tCnt };
   }, [timeline?.days, journal.days]);
 
   const monthCounts = useMemo(() => {
     const counts: Record<number, number> = {};
     for (const d of timeline?.days || []) {
-      const isHidden = !!journal.days[d.date]?.hidden;
+      const dj = journal.days[d.date];
+      const isHidden = !!dj?.hidden;
       if (filter === 'hidden' ? !isHidden : isHidden) continue;
+      if (
+        filter === 'text_only' &&
+        !(
+          d.total_count === 0 &&
+          dj &&
+          ((dj.title || '').trim() || (dj.text || '').trim() || (dj.location || '').trim())
+        )
+      ) {
+        continue;
+      }
       counts[d.month] = (counts[d.month] || 0) + 1;
     }
     const list: Array<{ month: number; count: number }> = [];
@@ -1019,9 +1040,16 @@ export function App() {
         if (isHidden) return false;
       }
       const hasJournal = !!(dj && ((dj.text && dj.text.trim()) || (dj.title && dj.title.trim())));
+      const hasAnyText = !!(
+        dj &&
+        ((dj.text && dj.text.trim()) ||
+          (dj.title && dj.title.trim()) ||
+          (dj.location && dj.location.trim()))
+      );
       const hasStarred = !!(dj && dj.starred && dj.starred.length > 0);
       if (filter === 'journaled' && !hasJournal) return false;
       if (filter === 'starred' && !hasStarred) return false;
+      if (filter === 'text_only' && !(d.total_count === 0 && hasAnyText)) return false;
       if (q) {
         const hay = [
           d.date,
@@ -1060,6 +1088,7 @@ export function App() {
         saveStatus={saveStatus}
         monthCounts={monthCounts}
         filter={filter}
+        textOnlyCount={textOnlyCount}
         hiddenCount={hiddenCount}
         onFilterChange={setFilter}
         search={search}

@@ -59,6 +59,7 @@ struct AMColors {
     static let ink          = CGColor(red: 0.968, green: 0.945, blue: 0.955, alpha: 1.0) // #f7f1f4
     static let muted        = CGColor(red: 0.800, green: 0.725, blue: 0.765, alpha: 1.0) // #ccb9c3
     static let dim          = CGColor(red: 0.580, green: 0.490, blue: 0.545, alpha: 1.0) // #947d8b
+    static let linkBlue     = CGColor(red: 0.420, green: 0.725, blue: 1.000, alpha: 1.0) // #6bb9ff
 
     static func withAlpha(_ c: CGColor, _ a: CGFloat) -> CGColor {
         return c.copy(alpha: max(0, min(1, a))) ?? c
@@ -109,6 +110,119 @@ func drawWrappedText(
     let framesetter = CTFramesetterCreateWithAttributedString(attrStr as CFAttributedString)
     let path = CGPath(rect: rect, transform: nil)
     let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, attrStr.length), path, nil)
+    ctx.saveGState()
+    ctx.textMatrix = .identity
+    CTFrameDraw(frame, ctx)
+    ctx.restoreGState()
+}
+
+func visibleSummaryCharCount(_ text: String) -> Int {
+    guard let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((https?://[^\s)]+|www\.[^\s)]+)\)|\*\*([^*]+)\*\*|(https?://[^\s<]+)"#, options: []) else {
+        return text.count
+    }
+    let ns = text as NSString
+    let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+    var out = ""
+    var last = 0
+    for m in matches {
+        if m.range.location > last {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+        }
+        if m.range(at: 1).location != NSNotFound {
+            out += ns.substring(with: m.range(at: 1)) + " ↗"
+        } else if m.range(at: 3).location != NSNotFound {
+            out += ns.substring(with: m.range(at: 3))
+        } else if m.range(at: 4).location != NSNotFound {
+            let raw = ns.substring(with: m.range(at: 4)).replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression)
+            out += (raw.count > 30 ? String(raw.prefix(28)) + "…" : raw) + " ↗"
+        }
+        last = m.range.location + m.range.length
+    }
+    if last < ns.length {
+        out += ns.substring(from: last)
+    }
+    return out.count
+}
+
+// Render rich summary text with Markdown links [label](url) & bare URLs highlighted in luminous blue + " ↗"
+func drawRichSummaryText(
+    ctx: CGContext,
+    text: String,
+    rect: CGRect,
+    fontSize: CGFloat,
+    color: CGColor,
+    alignment: CTTextAlignment = .left,
+    lineSpacing: CGFloat = 8
+) {
+    if text.isEmpty { return }
+    var align = alignment
+    var ls = lineSpacing
+    let settings: [CTParagraphStyleSetting] = [
+        CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: &align),
+        CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: &ls)
+    ]
+    let pStyle = CTParagraphStyleCreate(settings, settings.count)
+    let regularFont = makeFont("STSongti-SC-Regular", size: fontSize)
+    let boldFont = makeFont("STSongti-SC-Bold", size: fontSize)
+    let linkFont = makeFont("PingFangSC-Medium", size: fontSize)
+
+    let baseAttrs: [NSAttributedString.Key: Any] = [
+        NSAttributedString.Key(kCTFontAttributeName as String): regularFont,
+        NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+        NSAttributedString.Key(kCTParagraphStyleAttributeName as String): pStyle
+    ]
+    let boldAttrs: [NSAttributedString.Key: Any] = [
+        NSAttributedString.Key(kCTFontAttributeName as String): boldFont,
+        NSAttributedString.Key(kCTForegroundColorAttributeName as String): AMColors.ink,
+        NSAttributedString.Key(kCTParagraphStyleAttributeName as String): pStyle
+    ]
+    let linkAttrs: [NSAttributedString.Key: Any] = [
+        NSAttributedString.Key(kCTFontAttributeName as String): linkFont,
+        NSAttributedString.Key(kCTForegroundColorAttributeName as String): AMColors.linkBlue,
+        NSAttributedString.Key(kCTUnderlineStyleAttributeName as String): CTUnderlineStyle.single.rawValue,
+        NSAttributedString.Key(kCTParagraphStyleAttributeName as String): pStyle
+    ]
+
+    let result = NSMutableAttributedString()
+    let ns = text as NSString
+    let pattern = #"\[([^\]]+)\]\((https?://[^\s)]+|www\.[^\s)]+)\)|\*\*([^*]+)\*\*|(https?://[^\s<]+)"#
+    if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
+        let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+        var last = 0
+        for m in matches {
+            if m.range.location > last {
+                let plain = ns.substring(with: NSRange(location: last, length: m.range.location - last))
+                result.append(NSAttributedString(string: plain, attributes: baseAttrs))
+            }
+            if m.range(at: 1).location != NSNotFound {
+                let label = ns.substring(with: m.range(at: 1))
+                result.append(NSAttributedString(string: "\(label) ↗", attributes: linkAttrs))
+            } else if m.range(at: 3).location != NSNotFound {
+                let boldStr = ns.substring(with: m.range(at: 3))
+                result.append(NSAttributedString(string: boldStr, attributes: boldAttrs))
+            } else if m.range(at: 4).location != NSNotFound {
+                let rawUrl = ns.substring(with: m.range(at: 4))
+                let trimmed = rawUrl.replacingOccurrences(of: #"[.,;!?，。；！？]+$"#, with: "", options: .regularExpression)
+                let tail = String(rawUrl.dropFirst(trimmed.count))
+                let shortDisp = trimmed.replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression)
+                let disp = shortDisp.count > 32 ? String(shortDisp.prefix(30)) + "…" : shortDisp
+                result.append(NSAttributedString(string: "\(disp) ↗", attributes: linkAttrs))
+                if !tail.isEmpty {
+                    result.append(NSAttributedString(string: tail, attributes: baseAttrs))
+                }
+            }
+            last = m.range.location + m.range.length
+        }
+        if last < ns.length {
+            result.append(NSAttributedString(string: ns.substring(from: last), attributes: baseAttrs))
+        }
+    } else {
+        result.append(NSAttributedString(string: text, attributes: baseAttrs))
+    }
+
+    let framesetter = CTFramesetterCreateWithAttributedString(result as CFAttributedString)
+    let path = CGPath(rect: rect, transform: nil)
+    let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, result.length), path, nil)
     ctx.saveGState()
     ctx.textMatrix = .identity
     CTFrameDraw(frame, ctx)
@@ -821,13 +935,13 @@ func buildPlaybillOverlay(w: Int, h: Int, slide: SlideInput) -> CGImage? {
         ctx.fillPath()
         curTop -= 34 * scale
 
-        // 6. Spacious Journal Text
+        // 6. Spacious Journal Text (with blue + ↗ rich link rendering)
         let sum = slide.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sum.isEmpty {
+            let visCount = visibleSummaryCharCount(sum)
             let availH = max(60 * scale, curTop - (card.minY + 38 * scale))
-            let fontSize: CGFloat = sum.count > 220 ? 24 * scale : (sum.count > 100 ? 28 * scale : 33 * scale)
-            let bodyFont = makeFont("STSongti-SC-Regular", size: fontSize)
-            drawWrappedText(ctx: ctx, text: sum, rect: CGRect(x: px + 24 * scale, y: card.minY + 38 * scale, width: pw - 48 * scale, height: availH), font: bodyFont, color: AMColors.ink, alignment: .center, lineSpacing: 12 * scale)
+            let fontSize: CGFloat = visCount > 220 ? 24 * scale : (visCount > 100 ? 28 * scale : 33 * scale)
+            drawRichSummaryText(ctx: ctx, text: sum, rect: CGRect(x: px + 24 * scale, y: card.minY + 38 * scale, width: pw - 48 * scale, height: availH), fontSize: fontSize, color: AMColors.ink, alignment: .center, lineSpacing: 12 * scale)
         }
 
         return ctx.makeImage()
@@ -948,16 +1062,16 @@ func buildPlaybillOverlay(w: Int, h: Int, slide: SlideInput) -> CGImage? {
     ctx.fillPath()
     curTop -= 22 * scale
 
-    // 6. Daily Summary Text
+    // 6. Daily Summary Text (with blue + ↗ rich link rendering)
     let sum = slide.summary.trimmingCharacters(in: .whitespacesAndNewlines)
     if !sum.isEmpty {
+        let visCount = visibleSummaryCharCount(sum)
         let availH = max(40 * scale, curTop - (panelRect.minY + 20 * scale))
         let fontSize: CGFloat
-        if sum.count > 180 { fontSize = (isPortrait ? 16 : 18) * scale }
-        else if sum.count > 90 { fontSize = (isPortrait ? 18.5 : 21) * scale }
+        if visCount > 180 { fontSize = (isPortrait ? 16 : 18) * scale }
+        else if visCount > 90 { fontSize = (isPortrait ? 18.5 : 21) * scale }
         else { fontSize = (isPortrait ? 21.5 : 24) * scale }
-        let bodyFont = makeFont("STSongti-SC-Regular", size: fontSize)
-        drawWrappedText(ctx: ctx, text: sum, rect: CGRect(x: px, y: panelRect.minY + 20 * scale, width: pw, height: availH), font: bodyFont, color: AMColors.muted, alignment: .left, lineSpacing: 8 * scale)
+        drawRichSummaryText(ctx: ctx, text: sum, rect: CGRect(x: px, y: panelRect.minY + 20 * scale, width: pw, height: availH), fontSize: fontSize, color: AMColors.muted, alignment: .left, lineSpacing: 8 * scale)
     }
 
     // 7. Prominent Floating Date Stamp on the Top-Left corner of the Photo Stage!
