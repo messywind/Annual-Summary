@@ -96,20 +96,30 @@ def init_journal_db():
             conn.execute("ALTER TABLE days ADD COLUMN location TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError:
             pass
-        # Migrate existing journal_2026.json if DB is empty
+        # Migrate existing journal JSON (or configured external backup) if DB is empty
         cnt = conn.execute('SELECT COUNT(*) FROM days').fetchone()[0]
         mcnt = conn.execute('SELECT COUNT(*) FROM meta').fetchone()[0]
-        if cnt == 0 and mcnt == 0 and os.path.exists(JOURNAL_PATH):
+        src_json = JOURNAL_PATH if os.path.exists(JOURNAL_PATH) else (
+            EXTERNAL_BACKUP_PATH if EXTERNAL_BACKUP_PATH and os.path.exists(EXTERNAL_BACKUP_PATH) else ''
+        )
+        if cnt == 0 and mcnt == 0 and src_json:
             try:
-                with open(JOURNAL_PATH, 'r', encoding='utf-8') as f:
+                with open(src_json, 'r', encoding='utf-8') as f:
                     old = json.load(f)
                 for k, v in (old.get('meta') or {}).items():
                     conn.execute('INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)', (k, str(v)))
                 now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                 for date, d in (old.get('days') or {}).items():
                     conn.execute(
-                        'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at) VALUES(?, ?, ?, ?, ?)',
-                        (date, d.get('title') or '', d.get('text') or '', json.dumps(d.get('starred') or [], ensure_ascii=False), now)
+                        'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at, location) VALUES(?, ?, ?, ?, ?, ?)',
+                        (
+                            date,
+                            d.get('title') or '',
+                            d.get('text') or '',
+                            json.dumps(d.get('starred') or [], ensure_ascii=False),
+                            d.get('updated_at') or now,
+                            d.get('location') or '',
+                        )
                     )
             except Exception as e:
                 print('Journal JSON migration warning:', e, flush=True)

@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import sqlite3
 import hashlib
 import subprocess
 from datetime import datetime, timezone, timedelta
@@ -90,9 +91,9 @@ def build_index(source_dir=SOURCE_DIR):
 
     for fn, fp, ext in selected_files:
         dt = dt_map[fp]
-        # Prefer filename YYYYMMDD if mdls year is not 2026 but filename starts with 2026
+        # Prefer explicit YYYYMMDD filename prefix (critical for web-uploaded/pasted/cropped files whose mtime is the edit date)
         m_fn = re.match(rf'^({YEAR})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])', fn)
-        if dt.year != YEAR and m_fn:
+        if m_fn:
             date_str = f"{m_fn.group(1)}-{m_fn.group(2)}-{m_fn.group(3)}"
             time_str = dt.strftime('%H:%M:%S')
             hour = dt.hour
@@ -148,6 +149,39 @@ def build_index(source_dir=SOURCE_DIR):
             'day': d['day'],
             'night': d['night'],
         })
+
+    # Preserve custom 0-photo days that already have journal entries in journal.db
+    journal_db = os.path.join(DATA_DIR, 'journal.db')
+    if os.path.exists(journal_db):
+        try:
+            existing_dates = {d['date'] for d in days_list}
+            weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+            conn = sqlite3.connect(journal_db, timeout=10)
+            cols = {r[1] for r in conn.execute('PRAGMA table_info(days)').fetchall()}
+            has_loc = 'location' in cols
+            q = 'SELECT date, title, text, location FROM days' if has_loc else "SELECT date, title, text, '' FROM days"
+            for date_str, title, text, loc in conn.execute(q).fetchall():
+                if (
+                    date_str not in existing_dates
+                    and re.match(rf'^{YEAR}-\d{{2}}-\d{{2}}$', date_str)
+                    and ((title or '').strip() or (text or '').strip() or (loc or '').strip())
+                ):
+                    dt_obj = datetime.strptime(date_str, '%Y-%m-%d')
+                    days_list.append({
+                        'date': date_str,
+                        'month': int(date_str[5:7]),
+                        'weekday': weekdays[dt_obj.weekday()],
+                        'top_tags': ['自定义日期'],
+                        'total_count': 0,
+                        'custom': True,
+                        'day': [],
+                        'night': [],
+                    })
+                    existing_dates.add(date_str)
+            conn.close()
+            days_list.sort(key=lambda x: x['date'])
+        except Exception as e:
+            print(f"Note: skipped custom journal days merge: {e}", flush=True)
 
     # Top cities/places (filter out generic non-location tags)
     generic = {'照片', '视频', '人像', '人群', '建筑', '风景', '美食', '夜景', '截屏', '录屏', '天空', '文档', '室内', '街景', '植物', '花卉', '出行', '二次元', '大疆视频', '水景', '山景', '海边', '甜品', '饮品', '猫咪', '狗狗', '电脑', '屏幕', '手办', '玩偶', '餐厅', '公园', '森林', '古建', '桥梁', '演出', '自拍', '车辆', '动物', '运动', '户外', '书籍', '文字', '票据', '白板', '水果', '雪景', '日落', '日出', '烟花', '艺术', '插画'}
