@@ -87,6 +87,7 @@ export async function saveJournalDay(
       text: dj.text || '',
       starred: dj.starred || [],
       location: dj.location || '',
+      hidden: !!dj.hidden,
     }),
   });
   return res.json();
@@ -116,6 +117,7 @@ export function beaconJournalDay(date: string, dj: DayJournal): void {
     text: dj.text || '',
     starred: dj.starred || [],
     location: dj.location || '',
+    hidden: !!dj.hidden,
   });
   const blob = new Blob([payload], { type: 'application/json' });
   navigator.sendBeacon('/api/journal/day', blob);

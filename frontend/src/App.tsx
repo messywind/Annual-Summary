@@ -911,6 +911,20 @@ export function App() {
     [showNoticeToast],
   );
 
+  const handleToggleHideDay = useCallback(
+    (date: string) => {
+      const cur = journalRef.current.days[date] || EMPTY_DAY_JOURNAL;
+      const nextHidden = !cur.hidden;
+      handleJournalChange(date, { hidden: nextHidden }, true);
+      showNoticeToast(
+        nextHidden
+          ? `🙈 已隐藏 ${date}（不出现在时间轴与视频中，可在「已隐藏」恢复）`
+          : `👁 已恢复显示 ${date}`,
+      );
+    },
+    [handleJournalChange, showNoticeToast],
+  );
+
   const handleDeleteDay = useCallback(
     async (date: string) => {
       if (daySaveTimersRef.current[date]) {
@@ -970,9 +984,19 @@ export function App() {
     return `${st?.total_days || 0} 天 · ${st?.photos || 0} 张 ${year} 照片 · 已记录 ${journaledDays} 天 · 已精选 ${starredCount} 张`;
   }, [loading, timeline, journal.days, year]);
 
+  const hiddenCount = useMemo(() => {
+    let cnt = 0;
+    for (const d of timeline?.days || []) {
+      if (journal.days[d.date]?.hidden) cnt++;
+    }
+    return cnt;
+  }, [timeline?.days, journal.days]);
+
   const monthCounts = useMemo(() => {
     const counts: Record<number, number> = {};
     for (const d of timeline?.days || []) {
+      const isHidden = !!journal.days[d.date]?.hidden;
+      if (filter === 'hidden' ? !isHidden : isHidden) continue;
       counts[d.month] = (counts[d.month] || 0) + 1;
     }
     const list: Array<{ month: number; count: number }> = [];
@@ -980,7 +1004,7 @@ export function App() {
       if (counts[m]) list.push({ month: m, count: counts[m] });
     }
     return list;
-  }, [timeline?.days]);
+  }, [timeline?.days, journal.days, filter]);
 
   const filteredDays = useMemo(() => {
     const days = [...(timeline?.days || [])];
@@ -988,6 +1012,12 @@ export function App() {
     const q = search.trim().toLowerCase();
     return days.filter((d) => {
       const dj = journal.days[d.date];
+      const isHidden = !!dj?.hidden;
+      if (filter === 'hidden') {
+        if (!isHidden) return false;
+      } else {
+        if (isHidden) return false;
+      }
       const hasJournal = !!(dj && ((dj.text && dj.text.trim()) || (dj.title && dj.title.trim())));
       const hasStarred = !!(dj && dj.starred && dj.starred.length > 0);
       if (filter === 'journaled' && !hasJournal) return false;
@@ -1030,6 +1060,7 @@ export function App() {
         saveStatus={saveStatus}
         monthCounts={monthCounts}
         filter={filter}
+        hiddenCount={hiddenCount}
         onFilterChange={setFilter}
         search={search}
         onSearchChange={setSearch}
@@ -1076,6 +1107,7 @@ export function App() {
           onUploadFiles={(date, files) => void handleUploadFiles(date, files)}
           onPasteButton={(date) => void handlePasteButton(date)}
           onOpenTrash={setTrashModalDate}
+          onToggleHideDay={handleToggleHideDay}
           onDeleteDay={(date) => void handleDeleteDay(date)}
           onJournalChange={handleJournalChange}
           onJournalBlur={handleJournalBlur}

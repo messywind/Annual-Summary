@@ -28,6 +28,7 @@ interface TimelineProps {
   onUploadFiles: (date: string, files: File[]) => void;
   onPasteButton: (date: string) => void;
   onOpenTrash: (date: string) => void;
+  onToggleHideDay: (date: string) => void;
   onDeleteDay: (date: string) => void;
   onJournalChange: (date: string, patch: Partial<DayJournal>, immediate?: boolean) => void;
   onJournalBlur: (date: string) => void;
@@ -60,6 +61,7 @@ export function Timeline({
   onUploadFiles,
   onPasteButton,
   onOpenTrash,
+  onToggleHideDay,
   onDeleteDay,
   onJournalChange,
   onJournalBlur,
@@ -119,6 +121,7 @@ export function Timeline({
               onUploadFiles={onUploadFiles}
               onPasteButton={onPasteButton}
               onOpenTrash={onOpenTrash}
+              onToggleHideDay={onToggleHideDay}
               onDeleteDay={onDeleteDay}
               onJournalChange={onJournalChange}
               onJournalBlur={onJournalBlur}

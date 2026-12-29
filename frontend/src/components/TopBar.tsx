@@ -8,6 +8,7 @@ interface TopBarProps {
   saveStatus: SaveStatus;
   monthCounts: Array<{ month: number; count: number }>;
   filter: FilterMode;
+  hiddenCount: number;
   onFilterChange: (f: FilterMode) => void;
   search: string;
   onSearchChange: (q: string) => void;
@@ -29,6 +30,7 @@ export function TopBar({
   saveStatus,
   monthCounts,
   filter,
+  hiddenCount,
   onFilterChange,
   search,
   onSearchChange,
@@ -118,6 +120,15 @@ export function TopBar({
             >
               已精选图
             </button>
+            {(hiddenCount > 0 || filter === 'hidden') && (
+              <button
+                type="button"
+                className={`seg-btn${filter === 'hidden' ? ' active' : ''}`}
+                onClick={() => onFilterChange('hidden')}
+              >
+                已隐藏 ({hiddenCount})
+              </button>
+            )}
           </div>
           <input
             id="searchInput"

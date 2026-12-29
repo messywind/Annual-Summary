@@ -131,14 +131,20 @@ def load_journal_map():
     conn = sqlite3.connect(JOURNAL_DB_PATH)
     for k, v in conn.execute('SELECT k, v FROM meta').fetchall():
         res['meta'][k] = v
-    for date, title, text, starred, loc in conn.execute(
-        'SELECT date, title, text, starred, location FROM days ORDER BY date ASC'
-    ).fetchall():
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(days)').fetchall()}
+    has_hidden = 'hidden' in cols
+    q = (
+        'SELECT date, title, text, starred, location, hidden FROM days ORDER BY date ASC'
+        if has_hidden
+        else 'SELECT date, title, text, starred, location, 0 FROM days ORDER BY date ASC'
+    )
+    for date, title, text, starred, loc, hidden in conn.execute(q).fetchall():
         res['days'][date] = {
             'title': title or '',
             'text': text or '',
             'starred': json.loads(starred or '[]'),
             'location': loc or '',
+            'hidden': bool(hidden),
         }
     conn.close()
     return res
@@ -287,6 +293,8 @@ def build_video_config(
         date_str = d['date']
         items = d.get('day', []) + d.get('night', [])
         dj = j_days.get(date_str, {})
+        if dj.get('hidden'):
+            continue
         day_title = (dj.get('title') or '').strip()
         summary = strip_markdown(dj.get('text') or '')
         loc = (dj.get('location') or '').strip()

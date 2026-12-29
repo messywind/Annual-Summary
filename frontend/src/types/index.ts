@@ -57,6 +57,7 @@ export interface DayJournal {
   starred: string[];
   location: string;
   updated_at?: string;
+  hidden?: boolean;
 }
 
 export interface JournalMeta {
@@ -95,7 +96,7 @@ export interface VideoJob {
   error?: string;
 }
 
-export type FilterMode = 'all' | 'journaled' | 'starred';
+export type FilterMode = 'all' | 'journaled' | 'starred' | 'hidden';
 
 export type PosterScope = 'journaled' | 'journaled_or_starred' | 'auto_year';
 export type PosterTheme = 'warm' | 'dark' | 'clean';

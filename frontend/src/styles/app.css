@@ -339,6 +339,53 @@ body {
   background: #fee2e2;
   color: #991b1b;
 }
+.day-hide-btn {
+  border-color: var(--border);
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+.day-hide-btn:hover {
+  border-color: var(--gold);
+  color: var(--ink);
+  background: #f5efe3;
+}
+.day-hide-btn.is-unhide {
+  border-color: #c88a2e;
+  background: #fdf6e9;
+  color: #9a6213;
+  font-weight: 600;
+}
+.inline-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 3px;
+  border-radius: 999px;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+}
+.day-delete-confirm-btn {
+  border-color: #dc2626 !important;
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+.day-delete-confirm-btn:hover {
+  background: #b91c1c !important;
+}
+.day-delete-cancel-btn {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: #7f1d1d !important;
+}
+.day-delete-cancel-btn:hover {
+  background: #fee2e2 !important;
+}
+.day-card.is-hidden-day {
+  border-style: dashed;
+  border-color: #d6c8b2;
+  opacity: 0.92;
+}
 
 .trash-modal-card {
   width: min(960px, 94vw);

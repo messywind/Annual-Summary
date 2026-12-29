@@ -28,6 +28,7 @@ export interface DayCardProps {
   onUploadFiles: (date: string, files: File[]) => void;
   onPasteButton: (date: string) => void;
   onOpenTrash: (date: string) => void;
+  onToggleHideDay: (date: string) => void;
   onDeleteDay: (date: string) => void;
   onJournalChange: (date: string, patch: Partial<DayJournal>, immediate?: boolean) => void;
   onJournalBlur: (date: string) => void;
@@ -58,6 +59,7 @@ export const DayCard = React.memo(function DayCard({
   onUploadFiles,
   onPasteButton,
   onOpenTrash,
+  onToggleHideDay,
   onDeleteDay,
   onJournalChange,
   onJournalBlur,
@@ -66,10 +68,17 @@ export const DayCard = React.memo(function DayCard({
   onReorderWithinDay,
 }: DayCardProps) {
   const [showMdPreview, setShowMdPreview] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [dragOverCard, setDragOverCard] = useState(false);
   const [dropTargetTileId, setDropTargetTileId] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const t = window.setTimeout(() => setConfirmDelete(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmDelete]);
 
   const allItems = useMemo<MediaItem[]>(() => [...day.day, ...day.night], [day.day, day.night]);
   const visibleItems = isExpanded ? allItems : allItems.slice(0, INITIAL_MEDIA_LIMIT);
@@ -157,7 +166,7 @@ export const DayCard = React.memo(function DayCard({
 
   return (
     <article
-      className={`day-card${hasJournal ? ' has-journal' : ''}${isActive ? ' active-paste-target' : ''}${dragOverCard ? ' drag-over' : ''}`}
+      className={`day-card${hasJournal ? ' has-journal' : ''}${journal.hidden ? ' is-hidden-day' : ''}${isActive ? ' active-paste-target' : ''}${dragOverCard ? ' drag-over' : ''}`}
       data-date={day.date}
       onClick={() => onActivateDay(day.date)}
       onDragOver={(e) => {
@@ -250,26 +259,59 @@ export const DayCard = React.memo(function DayCard({
                 🗑️ 已删 ({trashCount})
               </button>
             )}
-            {day.total_count === 0 && (
-              <button
-                type="button"
-                className="day-add-btn day-delete-btn"
-                title="删除这个无照片的日期节点及其文字记录"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const label = journal.title ? `「${journal.title}」` : '';
-                  if (
-                    window.confirm(
-                      `确定删除 ${day.date} ${label} 吗？\n删除后将从时间轴和视频中移除该无图日期及其文字记录。`,
-                    )
-                  ) {
-                    onDeleteDay(day.date);
-                  }
-                }}
-              >
-                ✕ 删除当天
-              </button>
-            )}
+            <button
+              type="button"
+              className={`day-add-btn day-hide-btn${journal.hidden ? ' is-unhide' : ''}`}
+              title={
+                journal.hidden
+                  ? '恢复显示这一天（重新参与时间轴、长图与视频）'
+                  : '隐藏这一天（不删除数据，仅从时间轴、长图与视频中隐藏）'
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmDelete(false);
+                onToggleHideDay(day.date);
+              }}
+            >
+              {journal.hidden ? '👁 恢复显示' : '🙈 隐藏'}
+            </button>
+            {day.total_count === 0 &&
+              (confirmDelete ? (
+                <span
+                  className="inline-confirm-group"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className="day-add-btn day-delete-confirm-btn"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      onDeleteDay(day.date);
+                    }}
+                  >
+                    确认删除
+                  </button>
+                  <button
+                    type="button"
+                    className="day-add-btn day-delete-cancel-btn"
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    取消
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="day-add-btn day-delete-btn"
+                  title="删除这个无照片的日期节点及其文字记录"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConfirmDelete(true);
+                  }}
+                >
+                  ✕ 删除当天
+                </button>
+              ))}
           </span>
         </div>
         <div className="day-tags">

@@ -134,9 +134,13 @@ def init_journal_db():
                 location TEXT NOT NULL DEFAULT ''
             )
         ''')
-        # Safe migration for existing DBs without location column
+        # Safe migration for existing DBs without location / hidden columns
         try:
             conn.execute("ALTER TABLE days ADD COLUMN location TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            conn.execute("ALTER TABLE days ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
         except sqlite3.OperationalError:
             pass
         # Migrate existing journal JSON (or configured external backup) if DB is empty
@@ -154,7 +158,7 @@ def init_journal_db():
                 now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                 for date, d in (old.get('days') or {}).items():
                     conn.execute(
-                        'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at, location) VALUES(?, ?, ?, ?, ?, ?)',
+                        'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at, location, hidden) VALUES(?, ?, ?, ?, ?, ?, ?)',
                         (
                             date,
                             d.get('title') or '',
@@ -162,6 +166,7 @@ def init_journal_db():
                             json.dumps(d.get('starred') or [], ensure_ascii=False),
                             d.get('updated_at') or now,
                             d.get('location') or '',
+                            1 if d.get('hidden') else 0,
                         )
                     )
             except Exception as e:
@@ -175,8 +180,8 @@ def _read_journal_unlocked():
     for k, v in conn.execute('SELECT k, v FROM meta').fetchall():
         meta[k] = v
     days = {}
-    for date, title, text, starred_json, updated_at, location in conn.execute(
-        'SELECT date, title, text, starred, updated_at, location FROM days ORDER BY date ASC'
+    for date, title, text, starred_json, updated_at, location, hidden in conn.execute(
+        'SELECT date, title, text, starred, updated_at, location, hidden FROM days ORDER BY date ASC'
     ).fetchall():
         try:
             starred = json.loads(starred_json) if starred_json else []
@@ -188,6 +193,7 @@ def _read_journal_unlocked():
             'starred': starred,
             'updated_at': updated_at,
             'location': location or '',
+            'hidden': bool(hidden),
         }
     conn.close()
     return {'meta': meta, 'days': days}
@@ -224,13 +230,13 @@ def delete_journal_day(date):
         snap = _read_journal_unlocked()
         _mirror_json_unlocked(snap)
 
-def save_journal_day(date, title, text, starred, location=''):
+def save_journal_day(date, title, text, starred, location='', hidden=False):
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     with JOURNAL_LOCK:
         conn = _get_db()
         conn.execute(
-            'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at, location) VALUES(?, ?, ?, ?, ?, ?)',
-            (date, title or '', text or '', json.dumps(starred or [], ensure_ascii=False), now, location or '')
+            'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at, location, hidden) VALUES(?, ?, ?, ?, ?, ?, ?)',
+            (date, title or '', text or '', json.dumps(starred or [], ensure_ascii=False), now, location or '', 1 if hidden else 0)
         )
         conn.commit()
         conn.close()
@@ -256,8 +262,8 @@ def save_journal(data):
             conn.execute('INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)', (k, str(v)))
         for date, d in (data.get('days') or {}).items():
             conn.execute(
-                'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at, location) VALUES(?, ?, ?, ?, ?, ?)',
-                (date, d.get('title') or '', d.get('text') or '', json.dumps(d.get('starred') or [], ensure_ascii=False), now, d.get('location') or '')
+                'INSERT OR REPLACE INTO days(date, title, text, starred, updated_at, location, hidden) VALUES(?, ?, ?, ?, ?, ?, ?)',
+                (date, d.get('title') or '', d.get('text') or '', json.dumps(d.get('starred') or [], ensure_ascii=False), now, d.get('location') or '', 1 if d.get('hidden') else 0)
             )
         conn.commit()
         conn.close()
@@ -649,7 +655,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 if not date:
                     self.send_json({'ok': False, 'error': 'Missing date'}, status=400)
                     return
-                save_journal_day(date, d.get('title', ''), d.get('text', ''), d.get('starred', []), d.get('location', ''))
+                save_journal_day(
+                    date,
+                    d.get('title', ''),
+                    d.get('text', ''),
+                    d.get('starred', []),
+                    d.get('location', ''),
+                    bool(d.get('hidden', False)),
+                )
                 self.send_json({
                     'ok': True,
                     'date': date,

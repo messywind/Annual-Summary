@@ -26,7 +26,7 @@ export function collectCuratedEntries(
   scope: PosterScope,
   maxDays = 999,
 ): CuratedEntry[] {
-  const days = timeline?.days || [];
+  const days = (timeline?.days || []).filter((d) => !journal.days[d.date]?.hidden);
   let picked: TimelineDay[] = [];
 
   if (scope === 'auto_year') {
