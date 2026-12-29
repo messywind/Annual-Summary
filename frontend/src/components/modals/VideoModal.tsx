@@ -168,8 +168,8 @@ export function VideoModal({
                   value={aspect}
                   onChange={(e) => setAspect(e.target.value)}
                 >
-                  <option value="16:9">16:9 横屏 (1080p 剧场)</option>
-                  <option value="9:16">9:16 竖屏 (小红书/视频号)</option>
+                  <option value="16:9">16:9 横屏 (1080p)</option>
+                  <option value="9:16">9:16 竖屏 (1080p)</option>
                 </select>
               </label>
               <label className="field">
@@ -182,9 +182,9 @@ export function VideoModal({
                     setMaxPerSlide(Number.isNaN(parsed) ? 0 : parsed);
                   }}
                 >
-                  <option value="0">不限制（单日全部照片同屏展示）</option>
-                  <option value="6">每屏最多 6 张（按屏拆分）</option>
-                  <option value="4">每屏最多 4 张（节奏更紧凑）</option>
+                  <option value="0">不限制（全部同屏）</option>
+                  <option value="6">最多 6 张 / 屏</option>
+                  <option value="4">最多 4 张 / 屏</option>
                 </select>
               </label>
             </div>
