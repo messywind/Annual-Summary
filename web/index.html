@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2026 年度总结 · 时光手账</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">2026</div>
+        <div>
+          <input id="globalTitle" class="brand-title-input" value="我的 2026 年度总结" aria-label="年度总结标题" />
+          <div class="brand-stats" id="globalStats">正在加载 2026 时间轴...</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="saveIndicator" class="save-indicator">已连接本地数据库</span>
+        <a href="/api/export-markdown" class="btn btn-ghost" title="导出全部每日总结为 Markdown 文件">📝 导出文稿</a>
+        <button id="btnPoster" class="btn btn-secondary">✨ 生成年度总结图</button>
+        <button id="btnVideo" class="btn btn-primary">🎬 一键剪辑视频</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="month-pills" id="monthPills"></div>
+      <div class="filter-controls">
+        <div class="segmented" id="filterTabs">
+          <button class="seg-btn active" data-filter="all">全部日期</button>
+          <button class="seg-btn" data-filter="journaled">已写总结</button>
+          <button class="seg-btn" data-filter="starred">已精选图</button>
+        </div>
+        <input id="searchInput" class="search-input" type="search" placeholder="搜索日期 / 城市 / 场景 / 总结..." />
+        <button id="btnAddDay" class="btn btn-ghost" title="手动添加一个 2026 年的自定义日期节点">📅 添加日期</button>
+        <button id="btnBatchMode" class="btn btn-ghost" title="进入批量选择删除模式">☑️ 批量选择</button>
+        <button id="btnSort" class="btn btn-ghost" title="切换时间顺序">↓ 正序</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero-places" id="placesBar" style="display:none;"></section>
+    <div id="timelineRoot" class="timeline">
+      <div class="loading-state">正在读取 2026 年影像时间轴…</div>
+    </div>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="lightbox"></div>
+    <div class="lightbox-card">
+      <button class="modal-close" data-close="lightbox">✕</button>
+      <div class="lightbox-media" id="lightboxMedia"></div>
+      <div class="lightbox-bar">
+        <div class="lightbox-meta" id="lightboxMeta"></div>
+        <div class="lightbox-actions">
+          <button id="lbSetLocBtn" class="btn btn-secondary hidden">📍 设为当天地点</button>
+          <button id="lbMosaicBtn" class="btn btn-secondary">🟦 打码</button>
+          <button id="lbRotateBtn" class="btn btn-secondary">↻ 旋转</button>
+          <button id="lbCropBtn" class="btn btn-secondary">✂️ 裁剪</button>
+          <button id="lbDeleteBtn" class="btn btn-danger-ghost">🗑️ 删除</button>
+          <button id="lbStarBtn" class="btn btn-secondary">★ 精选入总结</button>
+          <button id="lbPrev" class="btn btn-ghost">← 上一张</button>
+          <button id="lbNext" class="btn btn-ghost">下一张 →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Poster Modal -->
+  <div id="posterModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="posterModal"></div>
+    <div class="studio-card">
+      <div class="studio-header">
+        <div>
+          <h2>✨ 一键生成 2026 年度总结长图</h2>
+          <p class="muted">将你的年度文字总结与精选照片排版成高清杂志风长图（PNG）</p>
+        </div>
+        <button class="modal-close" data-close="posterModal">✕</button>
+      </div>
+      <div class="studio-body">
+        <div class="studio-controls">
+          <label class="field">
+            <span>收录范围</span>
+            <select id="posterScope">
+              <option value="journaled">仅收录已写总结的日期</option>
+              <option value="journaled_or_starred" selected>已写总结 或 已精选照片的日期</option>
+              <option value="auto_year">全年智能精选（按月挑 18 天，适合快速预览）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>排版风格</span>
+            <select id="posterTheme">
+              <option value="warm" selected>暖纸杂志风（经典米白）</option>
+              <option value="dark">暗夜胶片风（深炭流金）</option>
+              <option value="clean">极简留白风（纯净白卡）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>副标题</span>
+            <input id="posterSubtitle" type="text" value="光影为序，记录这一年的每一次出发与相遇" />
+          </label>
+          <label class="field">
+            <span>结尾寄语</span>
+            <input id="posterFooter" type="text" value="2026 · 感谢这一年的每一刻" />
+          </label>
+          <div class="studio-btn-row">
+            <button id="btnRenderPoster" class="btn btn-primary">生成 / 刷新预览</button>
+            <button id="btnDownloadPoster" class="btn btn-secondary" disabled>⬇ 下载高清长图 (PNG)</button>
+          </div>
+          <div id="posterStatus" class="status-text"></div>
+        </div>
+        <div class="studio-preview">
+          <canvas id="posterCanvas"></canvas>
+          <div id="posterPlaceholder" class="preview-placeholder">点击「生成 / 刷新预览」即可在此查看高清年度总结长图</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Video Modal -->
+  <div id="videoModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="videoModal"></div>
+    <div class="studio-card">
+      <div class="studio-header">
+        <div>
+          <h2>🎬 2026 年度总结 · 博客剧场风卡点视频</h2>
+          <p class="muted">复刻 Ave Mujica 暗夜假面剧场视觉 + 真实 BGM 鼓点卡点，全量收录每天照片、具体地点与总结文字</p>
+        </div>
+        <button class="modal-close" data-close="videoModal">✕</button>
+      </div>
+      <div class="studio-body">
+        <div class="studio-controls">
+          <label class="field">
+            <span>收录范围（全量）</span>
+            <select id="videoScope">
+              <option value="all_curated" selected>全部已写总结或已保留照片的日期（全量收录）</option>
+              <option value="journaled">仅收录已写标题/总结文字的日期</option>
+            </select>
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>画面比例</span>
+              <select id="videoAspect">
+                <option value="16:9" selected>16:9 横屏 (1080p 剧场)</option>
+                <option value="9:16">9:16 竖屏 (小红书/视频号)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>每屏拼贴密度</span>
+              <select id="videoMaxPerSlide">
+                <option value="6" selected>每屏最多 6 张（~1小节/屏）</option>
+                <option value="4">每屏最多 4 张（节奏更紧凑）</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>背景音乐 BGM（自动检测鼓点卡点）</span>
+            <select id="videoBgm">
+              <option value="">无背景音乐（静音）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>或上传替换其他音频 (.mp3 / .m4a)</span>
+            <input id="videoBgmUpload" type="file" accept="audio/*" />
+          </label>
+          <div class="studio-btn-row">
+            <button id="btnStartVideo" class="btn btn-primary">🎬 开始全量卡点剪辑 MP4</button>
+            <a id="btnDownloadVideo" class="btn btn-secondary hidden" download>⬇ 下载 MP4 视频</a>
+          </div>
+          <div id="videoProgressWrap" class="progress-wrap hidden">
+            <div class="progress-bar"><div id="videoProgressFill" class="progress-fill"></div></div>
+            <div id="videoStatus" class="status-text">准备中…</div>
+          </div>
+        </div>
+        <div class="studio-preview video-preview-box">
+          <video id="videoPlayer" class="hidden" controls playsinline></video>
+          <div id="videoPlaceholder" class="preview-placeholder">配置好参数后点击「开始一键剪辑 MP4」，渲染完毕可在此直接播放和下载</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Mosaic / Blur Modal -->
+  <div id="mosaicModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="mosaicModal"></div>
+    <div class="studio-card crop-modal-card">
+      <div class="studio-header">
+        <div>
+          <h2>🟦 图片打码（无损）</h2>
+          <p class="muted">按住鼠标涂抹或框选需要打码的区域（绝不修改原照片，保存后自动替换展示）</p>
+        </div>
+        <button class="modal-close" data-close="mosaicModal">✕</button>
+      </div>
+      <div class="crop-toolbar">
+        <div class="crop-toolbar-left">
+          <div class="segmented" id="mosaicToolTabs">
+            <button type="button" class="seg-btn active" data-tool="brush">🖌️ 涂抹</button>
+            <button type="button" class="seg-btn" data-tool="rect">⬜ 框选</button>
+          </div>
+          <div class="segmented" id="mosaicStyleTabs">
+            <button type="button" class="seg-btn active" data-style="pixel">马赛克</button>
+            <button type="button" class="seg-btn" data-style="blur">模糊</button>
+          </div>
+          <div class="segmented" id="mosaicSizeTabs">
+            <button type="button" class="seg-btn" data-size="sm">小</button>
+            <button type="button" class="seg-btn active" data-size="md">中</button>
+            <button type="button" class="seg-btn" data-size="lg">大</button>
+          </div>
+        </div>
+        <div class="rotate-btns">
+          <button type="button" id="btnMosaicUndo" class="btn btn-ghost" disabled>↩️ 撤销</button>
+          <button type="button" id="btnMosaicReset" class="btn btn-ghost">重置</button>
+        </div>
+      </div>
+      <div class="crop-stage mosaic-stage" id="mosaicStage">
+        <div class="mosaic-wrap">
+          <canvas id="mosaicCanvas"></canvas>
+          <div id="mosaicRectPreview" class="mosaic-rect-preview hidden"></div>
+        </div>
+      </div>
+      <div class="crop-footer">
+        <button type="button" class="btn btn-secondary" data-close="mosaicModal">取消</button>
+        <div class="crop-footer-right">
+          <button type="button" id="btnMosaicSave" class="btn btn-primary">💾 保存打码（不影响原图）</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Image Cropper Modal -->
+  <div id="cropModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="cropModal"></div>
+    <div class="studio-card crop-modal-card">
+      <div class="studio-header">
+        <div>
+          <h2>✂️ 裁剪与旋转照片</h2>
+          <p class="muted" id="cropSubtitle">支持 90° 旋转、拖动裁剪框与四角缩放（绝不修改原照片，保存后自动生成新图）</p>
+        </div>
+        <button class="modal-close" data-close="cropModal">✕</button>
+      </div>
+      <div class="crop-toolbar">
+        <div class="crop-toolbar-left">
+          <div class="segmented" id="cropRatioTabs">
+            <button type="button" class="seg-btn active" data-ratio="free">自由</button>
+            <button type="button" class="seg-btn" data-ratio="1">1:1</button>
+            <button type="button" class="seg-btn" data-ratio="1.3333">4:3</button>
+            <button type="button" class="seg-btn" data-ratio="0.75">3:4</button>
+            <button type="button" class="seg-btn" data-ratio="1.7778">16:9</button>
+            <button type="button" class="seg-btn" data-ratio="0.5625">9:16</button>
+          </div>
+          <div class="rotate-btns">
+            <button type="button" id="btnRotateLeft" class="btn btn-ghost">↺ 左转 90°</button>
+            <button type="button" id="btnRotateRight" class="btn btn-ghost">↻ 右转 90°</button>
+            <button type="button" id="btnCropFull" class="btn btn-ghost">全图</button>
+          </div>
+        </div>
+        <span id="cropDims" class="status-text">加载高清图中…</span>
+      </div>
+      <div class="crop-stage" id="cropStage">
+        <div class="crop-wrap" id="cropWrap">
+          <img id="cropImg" alt="裁剪预览" draggable="false" />
+          <div class="crop-box" id="cropBox">
+            <div class="crop-grid"></div>
+            <span class="crop-handle nw" data-handle="nw"></span>
+            <span class="crop-handle ne" data-handle="ne"></span>
+            <span class="crop-handle sw" data-handle="sw"></span>
+            <span class="crop-handle se" data-handle="se"></span>
+          </div>
+        </div>
+      </div>
+      <div class="crop-footer">
+        <button type="button" class="btn btn-secondary" data-close="cropModal">取消</button>
+        <div class="crop-footer-right">
+          <button type="button" id="btnCropSaveCopy" class="btn btn-primary">💾 保存新图（保留原图）</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Day Trash Restore Modal -->
+  <div id="trashModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="trashModal"></div>
+    <div class="studio-card trash-modal-card">
+      <div class="studio-header">
+        <div>
+          <h2 id="trashModalTitle">🗑️ 已删除的照片</h2>
+          <p class="muted">点击照片可勾选批量放回，或直接点每张右上角的「↩️ 放回」立刻恢复到当天时间轴</p>
+        </div>
+        <button class="modal-close" data-close="trashModal">✕</button>
+      </div>
+      <div class="trash-toolbar">
+        <span id="trashModalCount" class="status-text">加载中…</span>
+        <div class="trash-toolbar-actions">
+          <button type="button" id="btnTrashSelectAll" class="btn btn-ghost">全选本页</button>
+          <button type="button" id="btnTrashRestoreSel" class="btn btn-primary" disabled>↩️ 批量放回 (0)</button>
+        </div>
+      </div>
+      <div id="trashGrid" class="trash-grid"></div>
+      <div id="trashPagination" class="trash-pagination hidden">
+        <button type="button" id="btnTrashPrev" class="btn btn-ghost">← 上一页</button>
+        <div id="trashPageNums" class="trash-page-nums"></div>
+        <button type="button" id="btnTrashNext" class="btn btn-ghost">下一页 →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Custom Day Modal -->
+  <div id="addDayModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="addDayModal"></div>
+    <div class="mini-modal-card">
+      <div class="studio-header">
+        <div>
+          <h2>📅 添加自定义日期</h2>
+          <p class="muted">为原本没有照片的 2026 年日期新建时间轴节点，添加后可直接写总结或粘贴照片</p>
+        </div>
+        <button class="modal-close" data-close="addDayModal">✕</button>
+      </div>
+      <div class="mini-modal-body">
+        <label class="field">
+          <span>选择 2026 年日期</span>
+          <input id="addDayDate" type="date" min="2026-01-01" max="2026-12-31" value="2026-12-28" />
+        </label>
+        <label class="field">
+          <span>当日标题（可选）</span>
+          <input id="addDayTitle" type="text" placeholder="例如：跨年、搬新家、某个难忘的一天…" />
+        </label>
+        <div id="addDayError" class="status-text" style="color:#dc2626;"></div>
+        <div class="mini-modal-actions">
+          <button type="button" class="btn btn-secondary" data-close="addDayModal">取消</button>
+          <button type="button" id="btnConfirmAddDay" class="btn btn-primary">添加并跳转</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="batchBar" class="batch-bar hidden">
+    <div>
+      <span id="batchCount">已选中 0 张照片</span>
+      <span class="batch-hint">（按住鼠标滑动连选 / Shift+点击区间连选）</span>
+    </div>
+    <div class="batch-bar-actions">
+      <button id="btnBatchClear" class="btn btn-ghost">清空选择</button>
+      <button id="btnBatchDelete" class="btn btn-danger" disabled>🗑️ 批量删除</button>
+      <button id="btnBatchExit" class="btn btn-secondary">退出批量</button>
+    </div>
+  </div>
+
+  <div id="undoToast" class="undo-toast hidden">
+    <span id="undoToastMsg">已移至回收站</span>
+    <button id="undoToastBtn" class="undo-btn">撤销</button>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "year": 2026,
+  "photos_dir": "~/Pictures/2026",
+  "photos_library_db": "~/Pictures/Photos Library.photoslibrary/database/Photos.sqlite",
+  "trash_dir": "",
+  "backup_json_path": "",
+  "bgm_dirs": [
+    "~/Music"
+  ],
+  "default_bgm": "",
+  "avatar_path": "",
+  "author": "YourName",
+  "title": "我的 2026 年度总结",
+  "subtitle": "光影为序，记录这一年的每一次出发与相遇",
+  "footer": "2026 · 感谢这一年的每一刻",
+  "outro_title": "2026 · 终幕致谢",
+  "outro_subtitle": "愿下一幕的星光与旅程，依然炽热",
+  "outro_stats": "未完待续 · 2027 见",
+  "port": 8765
+}

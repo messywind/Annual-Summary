@@ -1,0 +1,18 @@
+# Personal configuration & private user data (NEVER commit)
+config.json
+data/
+cache/
+exports/
+
+# Compiled macOS native Swift binaries (built automatically by start.sh)
+tools/thumb_gen
+tools/video_maker
+tools/beat_analyzer
+tools/geo_lookup
+
+# Python & macOS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store
+._*
+*.tmp
