@@ -52,7 +52,7 @@ export function VideoModal({
 
   if (!open) return null;
 
-  const handleStartExport = async () => {
+  const handleStartExport = async (previewMode = false) => {
     if (pollTimerRef.current !== null) {
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -61,7 +61,11 @@ export function VideoModal({
     setProgress(3);
     setVideoUrl('');
     setDownloadFilename('');
-    setStatus('正在按《天球(そら)のMúsica》精编小节强拍编排全量分镜…');
+    setStatus(
+      previewMode
+        ? `正在随机抽取 4 个代表性日子生成 ${aspect} 快速预览（开头 + 4幕 + 结尾，约 19 秒）…`
+        : '正在按《天球(そら)のMúsica》精编小节强拍编排全量分镜…',
+    );
 
     try {
       const data = await startVideoExportApi({
@@ -73,6 +77,7 @@ export function VideoModal({
         outro_title: outroTitle.trim() || `${year} · 终幕致谢`,
         outro_subtitle: outroSubtitle.trim(),
         outro_stats: outroStats.trim(),
+        preview_mode: previewMode,
       });
 
       if (!data.ok || !data.job_id) {
@@ -83,7 +88,9 @@ export function VideoModal({
 
       const sm = data.summary || {};
       setStatus(
-        `已锁定 ${sm.days || ''} 天 / ${sm.photos || ''} 张照片 → ${sm.slides || ''} 个小节正拍镜头（${sm.bpm || 195.6} BPM），开始硬件渲染…`,
+        previewMode
+          ? `⚡ 快速预览已就绪：随机抽取 ${sm.days || 4} 天 / ${sm.photos || ''} 张照片（${aspect}），开始极速渲染…`
+          : `已锁定 ${sm.days || ''} 天 / ${sm.photos || ''} 张照片 → ${sm.slides || ''} 个镜头，开始硬件渲染…`,
       );
 
       const jobId = data.job_id;
@@ -93,7 +100,9 @@ export function VideoModal({
           setProgress(Math.max(5, job.progress || 0));
           if (job.status === 'running') {
             setStatus(
-              `正在硬件渲染 1080p 剧场风卡点 MP4（${job.days_count || ''} 天 / ${job.photos_count || ''} 张图 / ${job.slides_count || ''} 镜头）… ${job.progress || 0}%`,
+              previewMode
+                ? `⚡ 正在极速渲染 ${aspect} 快速预览 MP4（开头 + ${job.days_count || 4} 天 + 结尾）… ${job.progress || 0}%`
+                : `正在硬件渲染 1080p 剧场风卡点 MP4（${job.days_count || ''} 天 / ${job.photos_count || ''} 张图 / ${job.slides_count || ''} 镜头）… ${job.progress || 0}%`,
             );
           } else if (job.status === 'done') {
             if (pollTimerRef.current !== null) {
@@ -102,7 +111,9 @@ export function VideoModal({
             }
             setExporting(false);
             setStatus(
-              `✅ 卡点视频剪辑完成！大小 ${job.size_mb} MB（${job.days_count} 天 · ${job.photos_count} 张全量收录）`,
+              previewMode
+                ? `⚡ 快速预览渲染完成！大小 ${job.size_mb} MB（${aspect} · 开头 + 随机 ${job.days_count} 天 + 结尾）`
+                : `✅ 卡点视频剪辑完成！大小 ${job.size_mb} MB（${job.days_count} 天 · ${job.photos_count} 张全量收录）`,
             );
             setVideoUrl(job.url || '');
             setDownloadFilename(job.filename || `${year}_annual_summary.mp4`);
@@ -137,7 +148,7 @@ export function VideoModal({
           <div>
             <h2>🎬 {year} 年度总结 · 博客剧场风卡点视频</h2>
             <p className="muted">
-              暗夜假面剧场视觉 + 底部日子时间线转场 + 精编 195.6 BPM 小节正拍卡点，全量收录有图与纯文字记录
+              歌词投在舞台背幕上，前景字幕随演唱扫亮；照片按乐段切镜，底部保留日期时间线。
             </p>
           </div>
           <button type="button" className="modal-close" onClick={onClose}>
@@ -149,7 +160,7 @@ export function VideoModal({
             <div className="locked-bgm-card">
               <div className="locked-bgm-title">🎵 Ave Mujica - 天球(そら)のMúsica</div>
               <div className="locked-bgm-meta">
-                已锁定精编卡点轨 · 195.60 BPM · 主副歌爆点 &amp; 3连休止重击毫秒对齐
+                190 / 196 BPM 分段卡点 · 歌词跟随原曲时间轴
               </div>
             </div>
 
@@ -173,8 +184,8 @@ export function VideoModal({
                   value={aspect}
                   onChange={(e) => setAspect(e.target.value)}
                 >
-                  <option value="16:9">16:9 横屏 (1080p)</option>
-                  <option value="9:16">9:16 竖屏 (1080p)</option>
+                  <option value="16:9">16:9 横屏 (1080p · 60 fps)</option>
+                  <option value="9:16">9:16 竖屏 (1080p · 60 fps)</option>
                 </select>
               </label>
               <label className="field">
@@ -245,11 +256,20 @@ export function VideoModal({
 
             <div className="studio-btn-row">
               <button
+                id="btnQuickPreviewVideo"
+                type="button"
+                className="btn btn-secondary"
+                disabled={exporting}
+                onClick={() => handleStartExport(true)}
+              >
+                ⚡ 快速预览（开头+4天+结尾）
+              </button>
+              <button
                 id="btnStartVideo"
                 type="button"
                 className="btn btn-primary"
                 disabled={exporting}
-                onClick={handleStartExport}
+                onClick={() => handleStartExport(false)}
               >
                 🎬 开始全量卡点剪辑 MP4
               </button>

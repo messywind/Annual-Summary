@@ -260,10 +260,11 @@ export async function startVideoExportApi(payload: {
   outro_subtitle: string;
   outro_stats: string;
   bgm_path?: string;
+  preview_mode?: boolean;
 }): Promise<{
   ok: boolean;
   job_id?: string;
-  summary?: { days?: number; photos?: number; slides?: number; bpm?: number };
+  summary?: { days?: number; photos?: number; slides?: number; bpm?: number; preview?: boolean };
   error?: string;
 }> {
   const res = await fetch('/api/export-video', {

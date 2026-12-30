@@ -1259,13 +1259,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 aspect = req.get('aspect', '16:9')
                 max_per_slide = int(req.get('max_per_slide', 0))
                 scope = req.get('scope', 'all_curated')
+                preview_mode = bool(req.get('preview_mode', False))
                 bgm_path = req.get('bgm_path')
                 if bgm_path is None:
                     bgm_path = beat_planner.DEFAULT_BGM
 
                 job_id = uuid.uuid4().hex[:10]
                 ts_str = datetime.now().strftime('%Y%m%d_%H%M%S')
-                out_filename = f'{YEAR}_年度总结_剧场卡点_{aspect.replace(":", "x")}_{ts_str}.mp4'
+                mode_tag = '快速预览' if preview_mode else '剧场卡点'
+                out_filename = f'{YEAR}_年度总结_{mode_tag}_{aspect.replace(":", "x")}_{ts_str}.mp4'
                 out_path = os.path.join(EXPORT_DIR, out_filename)
                 cfg_path = os.path.join(EXPORT_DIR, f'.job_{job_id}.json')
 
@@ -1280,6 +1282,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     outro_stats=(req.get('outro_stats') or '').strip() or None,
                     max_per_slide=max_per_slide,
                     scope=scope,
+                    preview_mode=preview_mode,
                 )
                 meta_sum = cfg.pop('_meta_summary', {})
                 with open(cfg_path, 'w', encoding='utf-8') as f:

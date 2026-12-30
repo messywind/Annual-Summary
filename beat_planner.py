@@ -2,6 +2,7 @@ import os
 import re
 import json
 import math
+import random
 import hashlib
 import sqlite3
 import subprocess
@@ -11,6 +12,7 @@ from config import load_config
 CFG = load_config()
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT, 'data')
+ASSETS_DIR = os.path.join(DATA_DIR, 'assets')
 CACHE_DIR = os.path.join(ROOT, 'cache')
 TIMELINE_PATH = os.path.join(DATA_DIR, 'timeline.json')
 JOURNAL_DB_PATH = os.path.join(DATA_DIR, 'journal.db')
@@ -18,40 +20,23 @@ BEAT_BIN = os.path.join(ROOT, 'tools', 'beat_analyzer')
 FIXED_BGM_PATH = os.path.join(DATA_DIR, 'bgm', 'Ave_Mujica_Sora_no_Musica.mp3')
 DEFAULT_BGM = FIXED_BGM_PATH if os.path.exists(FIXED_BGM_PATH) else CFG['default_bgm']
 BLOG_AVATAR = CFG['avatar_path']
+INTRO_GIF_PATH = os.path.join(ASSETS_DIR, 'intro_masquerade.gif')
+EMBLEM_IMG_PATH = os.path.join(ASSETS_DIR, 'prima_aurora_logo.webp')
+COVER_BG_IMG_PATH = os.path.join(ASSETS_DIR, 'prima_aurora_kv2.webp')
+OUTRO_BG_IMG_PATH = os.path.join(ASSETS_DIR, 'prima_aurora_kv1.webp')
+FOOTPRINT_MAP_PATH = os.path.join(ASSETS_DIR, 'footprint_map.jpg')
+STAMPS_DIR = os.path.join(ASSETS_DIR, 'stamps')
+INTRO_STAMP_FILES = ['sakiko-1.png', 'uika-1.png', 'mutsumi-1.png', 'umiri-1.png', 'nyamu-1.png']
+OUTRO_STAMP_FILES = ['tomori-1.png', 'anon-1.png', 'raana-1.png', 'soyo-1.png', 'taki-1.png']
 
-# Studio-verified click-track grid for Ave Mujica - 天球(そら)のMúsica (duration 279.48s)
-# Exact tempo: 195.60 BPM -> 1 beat = 0.30675s, half-bar (2 beats) = 0.6135s, full-bar (4 beats) = 1.2270s
-# Visual lead compensation (-42ms = ~1.25 frames @ 30fps) counters human retinal/visual-cortex latency
-# and MP3 decoder priming so cuts feel dead-on instantaneous with every drum transient!
-SORA_NO_MUSICA_BPM = 195.60
-SORA_BEAT = 0.30675
-SORA_HALF_BAR = SORA_BEAT * 2.0  # 0.6135s
-SORA_BAR = SORA_BEAT * 4.0       # 1.2270s
-VISUAL_LEAD_SEC = 0.042
+VIDEO_FPS = 60
+SORA_NO_MUSICA_BPM = 196
+SORA_SONG_END = 276.629   # Final audible reverb second of《天球(そら)のMúsica》
+OUTRO_SILENT_DUR = 5.600  # 1.6s velvet curtain close-and-open interlude + 4.0s silent lingering ending
+SORA_TOTAL_DUR = round(SORA_SONG_END + OUTRO_SILENT_DUR, 3)
+VISUAL_LEAD_SEC = 0.042  # Generic analyzer only; the fixed track uses decoded onset times.
 
-SORA_INTRO_END = 5.259
-SORA_OUTRO_START = 264.975
-SORA_TOTAL_DUR = 278.800
-
-# Major musical drops & structural anchors (raw acoustic timestamps before visual lead)
-SORA_MAJOR_DROPS = {
-    22.437:  1.00,  # Opening Chorus DROP 1
-    42.069:  0.80,  # Verse 1 start
-    61.701:  0.82,  # Pre-Chorus 1
-    71.517:  1.00,  # Chorus 1 DROP 2
-    91.149:  0.96,  # Chorus 1 Part 2
-    113.235: 1.00,  # Staccato Break Hit 1
-    113.848: 1.00,  # Staccato Break Hit 2
-    114.461: 1.00,  # Staccato Break Hit 3
-    115.689: 0.90,  # Clean Guitar Interlude
-    125.505: 0.82,  # Piano Bridge Vocal
-    145.137: 0.92,  # Bridge Rock Lift
-    164.769: 0.98,  # Blazing Guitar Solo
-    181.947: 0.80,  # Verse 2
-    215.895: 1.00,  # Final Chorus DROP 3
-    235.527: 0.96,  # Final Chorus Part 2
-    255.159: 0.78,  # Quiet Piano Outro
-}
+SORA_AUDIO_SHA256 = 'dee151b8f072075fc0685713d9338fc1060d0eac59204bbf9b856c73e46201e5'
 
 ROMAN_MONTHS = {
     1: 'ACT I · 1月', 2: 'ACT II · 2月', 3: 'ACT III · 3月', 4: 'ACT IV · 4月',
@@ -160,15 +145,27 @@ def resolve_bgm_path(bgm_path=None):
 
 
 def is_sora_no_musica(bgm_path):
-    if not bgm_path or not os.path.exists(bgm_path):
+    if not bgm_path or not os.path.isfile(bgm_path) or os.path.getsize(bgm_path) != 6709009:
         return False
-    bn = os.path.basename(bgm_path).lower()
-    if 'sora_no_musica' in bn or 'mu_sica' in bn or '天球' in bn:
-        return True
-    try:
-        return os.path.getsize(bgm_path) == 6709009
-    except OSError:
-        return False
+    with open(bgm_path, 'rb') as audio:
+        return hashlib.sha256(audio.read()).hexdigest() == SORA_AUDIO_SHA256
+
+
+def read_lyric_cues(path, duration):
+    entries = {}
+    with open(path, encoding='utf-8-sig') as lyrics:
+        for line in lyrics:
+            rest = line.strip()
+            times = []
+            while match := re.match(r'^\[(\d+):([0-5]\d(?:\.\d{1,3})?)\]', rest):
+                times.append(int(match[1]) * 60 + float(match[2]))
+                rest = rest[match.end():]
+            for t in times:
+                if t < duration:
+                    entries[t] = rest.strip()
+    starts = sorted(entries)
+    return [{'start': t, 'end': min(end, t + 10), 'text': entries[t]}
+            for t, end in zip(starts, starts[1:] + [duration]) if entries[t]]
 
 
 def get_beats_for_audio(bgm_path):
@@ -232,23 +229,10 @@ def load_journal_map():
 
 
 def compute_slide_weight(img_count, summary_len):
-    """
-    Photo-count driven duration weight:
-      - 0..1 photo:  0.72  (~0.61s - 1.23s crisp quick cut)
-      - 2..3 photos: 0.98  (~1.23s)
-      - 4..6 photos: 1.42  (~1.84s)
-      - 7..10 photos: 1.98 (~2.45s)
-      - 11..15 photos: 2.60 (~3.07s - 3.68s)
-      - 16..21 photos: 3.25 (~3.68s - 4.29s)
-      - 22+ photos:   3.95  (~4.29s - 4.91s generous viewing time!)
-    Plus a gentle reading bonus when long summary text is present.
-    """
-    if img_count <= 1:
-        w = 0.72
-    elif img_count <= 3:
-        w = 0.98 + (img_count - 2) * 0.14
+    if img_count <= 3:
+        w = 1.28 + img_count * 0.05
     elif img_count <= 6:
-        w = 1.36 + (img_count - 4) * 0.18
+        w = 1.50 + (img_count - 4) * 0.18
     elif img_count <= 10:
         w = 1.92 + (img_count - 7) * 0.16
     elif img_count <= 15:
@@ -266,99 +250,74 @@ def compute_slide_weight(img_count, summary_len):
 
 
 def _section_energy_at(t):
-    if t < 22.4:
+    # Aligned to decoded 190/196 BPM section boundaries of《天球(そら)のMúsica》
+    if t < 21.70:
         return 0.12
-    if t < 42.0:
-        return 0.42
-    if t < 61.7:
-        return 0.36
-    if t < 71.5:
-        return 0.40
-    if t < 113.2:
-        return 0.43
-    if t < 115.7:
-        return 0.46
-    if t < 145.1:
-        return 0.26
-    if t < 164.7:
-        return 0.38
-    if t < 181.9:
-        return 0.43
-    if t < 215.8:
-        return 0.37
-    if t < 255.1:
-        return 0.44
-    return 0.22
+    if t < 41.30:
+        return 0.43  # Opening Chorus (21.744s .. 41.336s)
+    if t < 60.90:
+        return 0.36  # Verse 1
+    if t < 70.70:
+        return 0.40  # Pre-Chorus 1
+    if t < 113.55:
+        return 0.44  # Chorus 1 (70.724s .. 113.581s)
+    if t < 115.40:
+        return 0.46  # Staccato Break
+    if t < 145.70:
+        return 0.26  # Clean Guitar & Piano Bridge (190 BPM)
+    if t < 165.90:
+        return 0.38  # Bridge Rock Lift
+    if t < 181.85:
+        return 0.43  # Guitar Solo
+    if t < 214.85:
+        return 0.37  # Verse 2 & Pre-Chorus 2
+    if t < 254.55:
+        return 0.45  # Final Chorus (215.404s .. 254.588s)
+    return 0.20      # Quiet Piano Outro (254.588s .. end)
 
 
 def _build_sora_beat_grid():
-    """
-    Build the exact half-bar (2-beat = 0.6135s) & full-bar (4-beat = 1.2270s) studio grid
-    across all 3 phase-locked parts of《天球(そら)のMúsica》.
-    Each grid point is (raw_t, is_full_bar_downbeat, drop_impact).
-    """
-    pts = []
-
-    def add_pt(t_val, is_bar):
-        rt = round(t_val, 3)
-        # Match major drop within 15ms
-        drop_imp = 0.0
-        for dt, imp in SORA_MAJOR_DROPS.items():
-            if abs(dt - rt) <= 0.020:
-                drop_imp = imp
-                rt = dt
-                break
-        if pts and abs(pts[-1][0] - rt) < 0.08:
-            pts[-1] = (rt, pts[-1][1] or is_bar, max(pts[-1][2], drop_imp))
-        else:
-            pts.append((rt, is_bar, drop_imp))
-
-    # Part 1: 5.259s .. 113.235s (anchored at 113.235s, step = 0.6135s = half-bar)
-    # 113.235 - 5.259 = 107.976s = 88.0 bars = 176 half-bars
-    for hb in range(-176, 1):
-        t = 113.235 + hb * SORA_HALF_BAR
-        add_pt(t, hb % 2 == 0)
-
-    # Staccato Break: exact 3 hits + interlude downbeat
-    add_pt(113.848, True)   # Hit 2 (treat as strong accent!)
-    add_pt(114.461, True)   # Hit 3
-    add_pt(115.689, True)   # Clean Guitar Interlude
-
-    # Part 2: 115.689s .. 215.895s (163 half-bars; snap cleanly into Drop 3 at 215.895s)
-    hb = 1
-    while True:
-        t = 115.689 + hb * SORA_HALF_BAR
-        if t >= 215.895 - 0.38:
-            break
-        add_pt(t, hb % 2 == 0)
-        hb += 1
-
-    # Part 3: 215.895s .. 264.975s (40.0 bars = 80 half-bars)
-    for hb3 in range(0, 81):
-        t = 215.895 + hb3 * SORA_HALF_BAR
-        if t > SORA_OUTRO_START + 0.05:
-            break
-        add_pt(t, hb3 % 2 == 0)
-
-    return pts
+    # Origins are measured in decoded audio time. The interlude changes tempo and the finale re-enters off the preceding grid.
+    sections = [
+        (21.744, 190, range(-26, 0), {}),
+        (21.744, 196, range(152), {0: 1.0, 32: .80, 64: .82, 80: 1.0, 112: .96, 150: 1.0, 151: 1.0}),
+        (115.418, 190, range(103), {0: 1.0, 16: .82, 48: .92, 80: .98}),
+        (181.876, 196, range(-2, 53), {0: .80}),
+        (214.305, 196, range(1), {0: 1.0}),
+        (215.404, 196, range(101), {0: 1.0, 32: .96, 64: .78}),
+    ]
+    return [(round(origin + i * 120 / bpm, 3), i % 2 == 0, accents.get(i, 0))
+            for origin, bpm, indices, accents in sections for i in indices]
 
 
-def _plan_sora_dp_photo_weighted(raw_slides):
-    """
-    Global Dynamic Programming Beat-Grid Aligner:
-    Schedules every slide's duration proportionally to its photo count (many photos -> 3..5s,
-    1 photo -> 0.6..1.2s), while locking cuts onto exact bar/half-bar downbeats AND rewarding
-    hits on all 16 major musical drops & staccato hits of《天球(そら)のMúsica》!
-    Applies VISUAL_LEAD_SEC (-42ms) so cuts appear right on the acoustic attack with zero lag.
-    """
+def _sora_cut_indices(grid, raw_slides):
     n = len(raw_slides)
-    grid = _build_sora_beat_grid()
-    m = len(grid) - 1  # grid[0] = start, grid[m] = outro_start
-
-    total_span = grid[-1][0] - grid[0][0]
+    m = len(grid) - 1
     weights = [sl['base_weight'] for sl in raw_slides]
     total_w = sum(weights)
-    ideal_durs = [max(0.58, (w / total_w) * total_span) for w in weights]
+    if n > m:
+        # Dense exports can exhaust the half-bars. Subdivide in frame space so every cut is renderable.
+        if n > round(grid[-1][0] * VIDEO_FPS) - round(grid[0][0] * VIDEO_FPS):
+            raise ValueError('镜头数量超过这首音乐可容纳的视频帧数，请减少分镜')
+        while len(grid) - 1 < n:
+            finer = []
+            for a, b in zip(grid, grid[1:]):
+                finer.append(a)
+                f1, f2 = round(a[0] * VIDEO_FPS), round(b[0] * VIDEO_FPS)
+                if f2 - f1 >= 2:
+                    finer.append((((f1 + f2) // 2) / VIDEO_FPS, False, 0))
+            grid[:] = finer + [grid[-1]]
+        spare = len(grid) - 1 - n
+        chosen = [0]
+        prefix = 0.0
+        for i, w in enumerate(weights, 1):
+            prefix += w
+            chosen.append(i + round(spare * prefix / total_w))
+        return chosen
+
+    min_step = 2 if m >= 2 * n else 1
+    total_span = grid[-1][0] - grid[0][0]
+    ideal_durs = [w / total_w * total_span for w in weights]
 
     # Cumulative ideal timestamps help prevent global drift across sections
     ideal_cum = [grid[0][0]]
@@ -371,38 +330,34 @@ def _plan_sora_dp_photo_weighted(raw_slides):
     parent = [[-1] * (m + 1) for _ in range(n + 1)]
     dp[0][0] = 0.0
 
-    MAX_STEP = 14  # up to 14 half-bars = 7 full bars (~8.6s) max per slide
+    max_step = max(14, math.ceil(m * max(weights) / total_w) + 4)
 
     for i in range(n):
         id_dur = ideal_durs[i]
         img_cnt = len(raw_slides[i]['images'])
         id_end_t = ideal_cum[i + 1]
-        min_g = i
-        max_g = m - (n - i)
+        min_g = i * min_step
+        max_g = m - (n - i) * min_step
         for g in range(min_g, max_g + 1):
             base_cost = dp[i][g]
             if base_cost >= INF * 0.5:
                 continue
             t0 = grid[g][0]
-            upper_g2 = min(m - (n - 1 - i), g + MAX_STEP)
+            upper_g2 = min(m - (n - 1 - i) * min_step, g + max_step)
             if i == n - 1:
                 g2_range = [m]
             else:
-                g2_range = range(g + 1, upper_g2 + 1)
+                g2_range = range(g + min_step, upper_g2 + 1)
 
             for g2 in g2_range:
                 t1, is_bar2, drop_imp2 = grid[g2]
                 dur = t1 - t0
 
-                # 1. Photo-count proportional duration fidelity cost
-                rel_err = (dur - id_dur) / id_dur
-                # Asymmetric penalty: penalize rushing a dense photo day (>10 photos) much harder!
-                if img_cnt >= 10 and dur < id_dur:
-                    dur_cost = 4.2 * (rel_err * rel_err)
-                elif img_cnt <= 2 and dur > id_dur * 1.45:
-                    dur_cost = 2.8 * (rel_err * rel_err)
-                else:
-                    dur_cost = 2.2 * (rel_err * rel_err)
+                # A short hold costs more than missing an accent when the timeline is crowded.
+                rel_err = (dur - id_dur) / min(id_dur, 5.0)
+                dur_cost = (4.2 if img_cnt >= 10 and dur < id_dur else 2.2) * rel_err ** 2
+                if dur < 1.15:
+                    dur_cost += 4.0
 
                 # Hard floor for dense days so 15..27 photo collages never flash past in 0.6s!
                 if img_cnt >= 15 and dur < 2.2:
@@ -414,13 +369,7 @@ def _plan_sora_dp_photo_weighted(raw_slides):
                 drift_err = (t1 - id_end_t) / 18.0
                 drift_cost = 0.12 * (drift_err * drift_err)
 
-                # 3. Musical meter preference: strongly prefer 4-beat full-bar downbeats;
-                # allow half-bar (0.614s) cuts mostly on 1-2 photo days in energetic sections
-                e_at = _section_energy_at(t1)
-                if is_bar2:
-                    meter_cost = 0.0
-                else:
-                    meter_cost = 0.22 if (img_cnt <= 2 and e_at >= 0.36) else 0.78
+                meter_cost = 0.0 if is_bar2 else 0.25
 
                 # 4. Reward landing exact slide boundaries on major drops & the 3 staccato hits!
                 drop_bonus = -1.65 * drop_imp2 if drop_imp2 > 0 else 0.0
@@ -436,21 +385,17 @@ def _plan_sora_dp_photo_weighted(raw_slides):
     for i in range(n, 0, -1):
         chosen_g[i] = cur_g
         cur_g = parent[i][cur_g]
-    chosen_g[0] = 0
+    return chosen_g
 
-    # Convert grid points to visual-lead-compensated timestamps (-42ms for zero-lag drum lock!)
-    def lead_t(raw_t):
-        return round(max(0.5, raw_t - VISUAL_LEAD_SEC), 3)
 
+def _plan_sora_dp_photo_weighted(raw_slides):
+    grid = _build_sora_beat_grid()
+    chosen = _sora_cut_indices(grid, raw_slides)
     final_tuples = []
-    for i in range(n):
-        g0 = chosen_g[i]
-        g1 = chosen_g[i + 1]
-        raw_t0, is_bar0, drop_imp0 = grid[g0]
-        raw_t1, _, _ = grid[g1]
-        st = lead_t(raw_t0)
-        et = lead_t(raw_t1)
-        energy = _section_energy_at(raw_t0)
+    for i, (g0, g1) in enumerate(zip(chosen, chosen[1:])):
+        st, is_bar0, drop_imp0 = grid[g0]
+        et = grid[g1][0]
+        energy = _section_energy_at(st)
         if drop_imp0 >= 0.85:
             imp = drop_imp0
             is_drop = True
@@ -462,7 +407,38 @@ def _plan_sora_dp_photo_weighted(raw_slides):
             is_drop = False
         final_tuples.append((raw_slides[i], st, et, energy, round(imp, 3), is_drop))
 
-    return final_tuples, lead_t(grid[0][0]), lead_t(grid[m][0])
+    return final_tuples, grid[0][0], grid[-1][0]
+
+
+def select_preview_slides(raw_slides, count=4, rng=None):
+    """Randomly pick 3-4 diverse representative days (sparse, medium, dense, literary/text-rich)
+    sorted chronologically so quick preview exercises every layout & typography mode."""
+    n = len(raw_slides)
+    if n <= count:
+        return list(raw_slides)
+    r = rng if rng is not None else random
+    buckets = [
+        [i for i, s in enumerate(raw_slides) if 1 <= len(s['images']) <= 2],
+        [i for i, s in enumerate(raw_slides) if 3 <= len(s['images']) <= 7],
+        [i for i, s in enumerate(raw_slides) if len(s['images']) >= 8],
+        [i for i, s in enumerate(raw_slides) if len(s['images']) == 0 or (len(s['day_title']) > 0 and len(s['summary']) == 0)],
+    ]
+    picked = []
+    used = set()
+    for b in buckets:
+        avail = [i for i in b if i not in used]
+        if avail and len(picked) < count:
+            idx = r.choice(avail)
+            picked.append(idx)
+            used.add(idx)
+    remaining = [i for i in range(n) if i not in used]
+    while len(picked) < count and remaining:
+        idx = r.choice(remaining)
+        picked.append(idx)
+        used.add(idx)
+        remaining.remove(idx)
+    picked.sort()
+    return [raw_slides[i] for i in picked]
 
 
 def build_video_config(
@@ -475,7 +451,8 @@ def build_video_config(
     outro_subtitle=None,
     outro_stats=None,
     max_per_slide=0,
-    scope='all_curated'
+    scope='all_curated',
+    preview_mode=False
 ):
     with open(TIMELINE_PATH, 'r', encoding='utf-8') as f:
         tl = json.load(f)
@@ -551,13 +528,96 @@ def build_video_config(
     if not raw_slides:
         raise ValueError('没有可用于剪辑的日期或照片')
 
+    if preview_mode:
+        raw_slides = select_preview_slides(raw_slides, count=4)
+
     n = len(raw_slides)
     final_slides = []
+    bgm_offset = 0.0
+    out_fps = 30 if preview_mode else VIDEO_FPS
 
-    if use_sora_grid:
-        total_dur = SORA_TOTAL_DUR
+    if preview_mode and use_sora_grid:
+        # Quick Preview (~22s): starts 4.5 bars before 21.744s so Cover + Storybook Opening (5.51s)
+        # lands Slide 1 directly on Chorus 1 DROP, followed by 4 diverse days, velvet curtain interlude & silent ending!
+        bpm_val = SORA_NO_MUSICA_BPM
+        bar = 240.0 / 196.0  # 1.2245s per full 4-beat bar
+        bgm_offset = round(21.744 - 4.5 * bar, 3)  # 16.234s
+        intro_end = round(21.744 - bgm_offset, 3)  # 5.510s
+        weights = [sl['base_weight'] for sl in raw_slides]
+        w_sum = sum(weights) or 1.0
+        total_bars = max(n, 9)
+        alloc = [max(1, round(total_bars * w / w_sum)) for w in weights]
+        while sum(alloc) > total_bars:
+            idx_max = max(range(n), key=lambda k: alloc[k])
+            if alloc[idx_max] <= 1:
+                break
+            alloc[idx_max] -= 1
+        while sum(alloc) < total_bars:
+            idx_min = max(range(n), key=lambda k: weights[k] / alloc[k])
+            alloc[idx_min] += 1
+
+        cur = intro_end
+        for i, sl in enumerate(raw_slides):
+            st = round(cur, 3)
+            et = round(cur + alloc[i] * bar, 3)
+            prev_date = raw_slides[i - 1]['date'] if i > 0 else ''
+            next_date = raw_slides[i + 1]['date'] if i + 1 < n else ''
+            month_changed = (i == 0) or (raw_slides[i - 1]['month'] != sl['month'])
+            final_slides.append({
+                'images': sl['images'],
+                'start_time': st,
+                'end_time': et,
+                'energy': 0.43,
+                'impact': 1.0 if i == 0 else 0.78,
+                'is_drop': i == 0,
+                'act': sl['act'],
+                'date': sl['date'],
+                'prev_date': prev_date,
+                'next_date': next_date,
+                'month_changed': month_changed,
+                'weekday': '',
+                'location': sl['location'],
+                'day_title': sl['day_title'],
+                'summary': sl['summary'],
+                'part_label': sl['part_label'],
+            })
+            cur = et
+        outro_start = round(cur, 3)
+        total_dur = round(outro_start + OUTRO_SILENT_DUR, 3)
+    elif preview_mode:
+        bpm_val = beats_data['bpm'] if (beats_data and beats_data.get('bpm')) else 0
+        intro_end = 5.2
+        cur = intro_end
+        for i, sl in enumerate(raw_slides):
+            dur = round(max(1.8, min(3.4, 1.5 * sl['base_weight'])), 3)
+            prev_date = raw_slides[i - 1]['date'] if i > 0 else ''
+            next_date = raw_slides[i + 1]['date'] if i + 1 < n else ''
+            month_changed = (i == 0) or (raw_slides[i - 1]['month'] != sl['month'])
+            final_slides.append({
+                'images': sl['images'],
+                'start_time': round(cur, 3),
+                'end_time': round(cur + dur, 3),
+                'energy': 0.38,
+                'impact': 0.85 if i == 0 else 0.65,
+                'is_drop': i == 0,
+                'act': sl['act'],
+                'date': sl['date'],
+                'prev_date': prev_date,
+                'next_date': next_date,
+                'month_changed': month_changed,
+                'weekday': '',
+                'location': sl['location'],
+                'day_title': sl['day_title'],
+                'summary': sl['summary'],
+                'part_label': sl['part_label'],
+            })
+            cur += dur
+        outro_start = round(cur, 3)
+        total_dur = round(outro_start + OUTRO_SILENT_DUR, 3)
+    elif use_sora_grid:
         bpm_val = SORA_NO_MUSICA_BPM
         planned, intro_end, outro_start = _plan_sora_dp_photo_weighted(raw_slides)
+        total_dur = round(outro_start + OUTRO_SILENT_DUR, 3)
         for i, (sl, st, et, energy, impact, is_drop) in enumerate(planned):
             prev_date = planned[i - 1][0]['date'] if i > 0 else ''
             next_date = planned[i + 1][0]['date'] if i + 1 < len(planned) else ''
@@ -581,15 +641,16 @@ def build_video_config(
                 'part_label': sl['part_label'],
             })
     elif beats_data and beats_data.get('beats'):
-        total_dur = float(beats_data['duration'])
+        song_dur = float(beats_data['duration'])
         bpm_val = beats_data['bpm']
         beats = beats_data['beats']
 
         def nearest_beat(target_t):
             return min(beats, key=lambda b: abs(b['t'] - target_t))
 
-        intro_end = max(0.5, nearest_beat(4.90)['t'] - VISUAL_LEAD_SEC)
-        outro_start = max(intro_end + 5.0, nearest_beat(max(total_dur - 7.5, total_dur * 0.94))['t'] - VISUAL_LEAD_SEC)
+        intro_end = max(0.5, nearest_beat(5.20)['t'] - VISUAL_LEAD_SEC)
+        outro_start = max(intro_end + 5.0, round(song_dur - 0.25, 3))
+        total_dur = round(outro_start + OUTRO_SILENT_DUR, 3)
         span = max(10.0, outro_start - intro_end)
         downbeats = [b for b in beats if int(round(b.get('idx', 0))) % 2 == 0 and intro_end < b['t'] - VISUAL_LEAD_SEC < outro_start]
 
@@ -678,11 +739,28 @@ def build_video_config(
     resolved_outro_subtitle = outro_subtitle or j_meta.get('outro_subtitle') or CFG['outro_subtitle']
     resolved_outro_stats = outro_stats or j_meta.get('outro_stats') or CFG['outro_stats']
 
+    raw_lyrics = read_lyric_cues(os.path.join(ROOT, 'tools', 'sora-no-musica.lrc'), SORA_SONG_END) if use_sora_grid else []
+    lyrics = []
+    for cue in raw_lyrics:
+        adj_start = round(cue['start'] - bgm_offset, 3)
+        adj_end = round(cue['end'] - bgm_offset, 3)
+        if adj_end <= 0 or adj_start >= outro_start:
+            continue
+        lyrics.append({
+            'start': max(0.0, adj_start),
+            'end': min(outro_start, adj_end),
+            'text': cue['text'],
+            'burst': _section_energy_at(cue['start']) >= 0.42,
+        })
+
+    intro_stamps = [os.path.join(STAMPS_DIR, f) for f in INTRO_STAMP_FILES if os.path.exists(os.path.join(STAMPS_DIR, f))]
+    outro_stamps = [os.path.join(STAMPS_DIR, f) for f in OUTRO_STAMP_FILES if os.path.exists(os.path.join(STAMPS_DIR, f))]
+
     return {
         'output': output_path,
         'width': w,
         'height': h,
-        'fps': 30,
+        'fps': out_fps,
         'title': resolved_title,
         'subtitle': resolved_subtitle,
         'stats_line': cities_line,
@@ -690,18 +768,29 @@ def build_video_config(
         'outro_subtitle': resolved_outro_subtitle,
         'outro_stats': resolved_outro_stats,
         'avatar_path': BLOG_AVATAR if (BLOG_AVATAR and os.path.exists(BLOG_AVATAR)) else '',
+        'intro_gif_path': INTRO_GIF_PATH if os.path.exists(INTRO_GIF_PATH) else '',
+        'emblem_path': EMBLEM_IMG_PATH if os.path.exists(EMBLEM_IMG_PATH) else '',
+        'cover_bg_path': COVER_BG_IMG_PATH if os.path.exists(COVER_BG_IMG_PATH) else '',
+        'outro_bg_path': OUTRO_BG_IMG_PATH if os.path.exists(OUTRO_BG_IMG_PATH) else '',
+        'footprint_map_path': FOOTPRINT_MAP_PATH if os.path.exists(FOOTPRINT_MAP_PATH) else '',
+        'intro_stamps': intro_stamps,
+        'outro_stamps': outro_stamps,
         'bgm_path': bgm,
+        'bgm_offset': round(bgm_offset, 3),
+        'bgm_end': round(outro_start, 3),
+        'lyrics': lyrics,
         'intro_end': round(intro_end, 3),
         'outro_start': round(outro_start, 3),
         'total_duration': round(total_dur, 3),
         'slides': final_slides,
         '_meta_summary': {
-            'days': included_days,
-            'photos': included_photos,
+            'days': len(raw_slides) if preview_mode else included_days,
+            'photos': sum(len(s['images']) for s in raw_slides) if preview_mode else included_photos,
             'slides': len(final_slides),
             'duration': round(total_dur, 1),
             'bpm': bpm_val,
             'cities': all_cities,
+            'preview': preview_mode,
             'track': 'Ave Mujica - 天球(そら)のMúsica' if use_sora_grid else os.path.basename(bgm or ''),
         }
     }

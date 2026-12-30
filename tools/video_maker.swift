@@ -24,7 +24,15 @@ struct SlideInput: Codable {
     let part_label: String
 }
 
+struct LyricCue: Codable {
+    let burst: Bool?
+    let start: Double
+    let end: Double
+    let text: String
+}
+
 struct VideoConfig: Codable {
+    let lyrics: [LyricCue]?
     let output: String
     let width: Int
     let height: Int
@@ -36,11 +44,64 @@ struct VideoConfig: Codable {
     let outro_subtitle: String?
     let outro_stats: String?
     let avatar_path: String?
+    let intro_gif_path: String?
+    let emblem_path: String?
+    let cover_bg_path: String?
+    let outro_bg_path: String?
+    let footprint_map_path: String?
+    let intro_stamps: [String]?
+    let outro_stamps: [String]?
     let bgm_path: String?
+    let bgm_offset: Double?
+    let bgm_end: Double?
     let intro_end: Double
     let outro_start: Double
     let total_duration: Double
     let slides: [SlideInput]
+}
+
+struct GIFAnimation {
+    let frames: [CGImage]
+    let cumulativeEnds: [Double]
+    let totalDuration: Double
+
+    static func load(path: String?) -> GIFAnimation? {
+        guard let p = path, !p.isEmpty, FileManager.default.fileExists(atPath: p) else { return nil }
+        let url = URL(fileURLWithPath: p)
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let cnt = CGImageSourceGetCount(src)
+        if cnt <= 0 { return nil }
+        var imgs: [CGImage] = []
+        var ends: [Double] = []
+        var acc = 0.0
+        for i in 0..<cnt {
+            guard let img = CGImageSourceCreateImageAtIndex(src, i, nil) else { continue }
+            var delay = 0.08
+            if let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any],
+               let gif = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+                if let unclamped = gif[kCGImagePropertyGIFUnclampedDelayTime] as? Double, unclamped > 0.01 {
+                    delay = unclamped
+                } else if let clamped = gif[kCGImagePropertyGIFDelayTime] as? Double, clamped > 0.01 {
+                    delay = clamped
+                }
+            }
+            acc += delay
+            imgs.append(img)
+            ends.append(acc)
+        }
+        guard !imgs.isEmpty, acc > 0.01 else { return nil }
+        return GIFAnimation(frames: imgs, cumulativeEnds: ends, totalDuration: acc)
+    }
+
+    func frame(at timeSec: Double) -> CGImage? {
+        guard !frames.isEmpty else { return nil }
+        let t = timeSec.truncatingRemainder(dividingBy: totalDuration)
+        let pos = t >= 0 ? t : (t + totalDuration)
+        for (i, endT) in cumulativeEnds.enumerated() {
+            if pos <= endT { return frames[i] }
+        }
+        return frames.last
+    }
 }
 
 // MARK: - Ave Mujica / Prima Aurora Official Masquerade Palette
@@ -258,6 +319,232 @@ func drawCenteredSingleLine(
     ctx.restoreGState()
 }
 
+struct StageProjection {
+    let gold: CGImage?
+    let aura: CGImage?
+    let red: CGImage?
+    let blue: CGImage?
+
+    init(cue: LyricCue, width: CGFloat, scale: CGFloat) {
+        let font = makeFont("HiraMinProN-W6", size: min(94 * scale, width * 0.064))
+        let textWidth = ceil(min(width * 0.88, measureSingleLineWidth(text: cue.text, font: font) + 2 * scale))
+        let spacing = 2 * scale
+        let pad = ceil(26 * scale)
+        let textHeight = ceil(measureWrappedHeight(text: cue.text, width: textWidth, font: font, lineSpacing: spacing) + 4 * scale)
+        let ink = CGRect(x: pad, y: pad, width: textWidth, height: textHeight)
+        func plate(_ color: CGColor, shadowColor: CGColor? = nil, blur: CGFloat = 0) -> CGImage? {
+            guard let ctx = CGContext(data: nil, width: Int(textWidth + 2 * pad), height: Int(textHeight + 2 * pad), bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            if let sc = shadowColor, blur > 0 { ctx.setShadow(offset: .zero, blur: blur, color: sc) }
+            drawWrappedText(ctx: ctx, text: cue.text, rect: ink, font: font, color: color, alignment: .center, lineSpacing: spacing)
+            return ctx.makeImage()
+        }
+        gold = plate(AMColors.goldBright, shadowColor: AMColors.roseGlow, blur: pad * 0.85)
+        aura = plate(AMColors.auroraWarm, shadowColor: AMColors.crimsonLit, blur: pad * 1.15)
+        red = plate(AMColors.roseGlow)
+        blue = cue.burst == true ? plate(AMColors.linkBlue) : nil
+    }
+
+    func draw(in ctx: CGContext, rect: CGRect, elapsed: Double, remaining: Double) {
+        guard let gold, rect.height > 0, elapsed >= 0, remaining > 0 else { return }
+        let burst = blue != nil
+        let scale = max(0.5, rect.height / 96.0)
+        let enterDur = burst ? 0.72 : 0.66
+        let t = CGFloat(min(1.0, elapsed / enterDur))
+        // Smooth quintic ease-out for heroic, effortless, free-spirited arrival (ZERO mechanical vibration!)
+        let invT = 1.0 - t
+        let easeOut = 1.0 - invT * invT * invT * invT
+        let impact = invT * invT * invT
+        let fade = max(0, min(1, CGFloat(elapsed / (burst ? 0.16 : 0.24)), CGFloat(remaining / 0.28)))
+        if fade <= 0.005 { return }
+
+        let size = CGSize(width: gold.width, height: gold.height)
+        let fit = min(1, (rect.height * 0.96) / max(1, size.height * 0.86 + size.width * 0.056))
+        let dest = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+        let gentleBreath = 1.0 + 0.032 * CGFloat(min(1.0, elapsed / 6.0))
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: rect.insetBy(dx: -8 * scale, dy: -4 * scale))
+
+        // 1. Expansive Rose-Crimson & Champagne-Gold Stage Aura Bloom (grand & atmospheric!)
+        let bloomBoost: CGFloat = 1.0 + (burst ? 0.95 : 0.55) * impact
+        drawRadialGlow(
+            ctx: ctx,
+            center: CGPoint(x: rect.midX, y: rect.midY),
+            radius: min(rect.width * 0.48, size.width * fit * 0.76) * (0.94 + 0.16 * easeOut),
+            color: burst ? AMColors.roseGlow : AMColors.crimsonLit,
+            maxAlpha: fade * (burst ? 0.36 : 0.22) * bloomBoost
+        )
+        drawRadialGlow(
+            ctx: ctx,
+            center: CGPoint(x: rect.midX, y: rect.midY),
+            radius: min(rect.width * 0.30, size.width * fit * 0.48),
+            color: AMColors.auroraWarm,
+            maxAlpha: fade * (burst ? 0.24 : 0.13) * bloomBoost
+        )
+
+        // 2. Heroic Expanding Horizon Light-Ribbon on Lyric Entry (震撼洒脱的光轨展开!)
+        if elapsed < 0.72 {
+            let rp = CGFloat(elapsed / 0.72)
+            let rEase = 1.0 - pow(1.0 - rp, 3.0)
+            let ribbonW = min(rect.width * 0.92, size.width * fit * (0.45 + 0.85 * rEase))
+            let ribbonH = max(1.0, (burst ? 3.2 : 2.0) * scale * (1.0 - rp * 0.6))
+            let ribbonA = fade * (1.0 - rp) * (burst ? 0.85 : 0.55)
+            let rRect = CGRect(x: rect.midX - ribbonW / 2, y: rect.midY - ribbonH / 2, width: ribbonW, height: ribbonH)
+            drawLinearGradient(
+                ctx: ctx,
+                rect: rRect,
+                colors: [
+                    AMColors.withAlpha(AMColors.roseGlow, 0.0),
+                    AMColors.withAlpha(AMColors.roseGlow, ribbonA * 0.85),
+                    AMColors.withAlpha(AMColors.auroraWarm, ribbonA),
+                    AMColors.withAlpha(AMColors.goldBright, ribbonA * 0.85),
+                    AMColors.withAlpha(AMColors.goldBright, 0.0)
+                ],
+                start: CGPoint(x: rRect.minX, y: rect.midY),
+                end: CGPoint(x: rRect.maxX, y: rect.midY)
+            )
+        }
+
+        // 3. Poised Flanking 4-Point Diamond Starlight Glints gliding outward with the lyric
+        let halfSpan = min(rect.width * 0.46, size.width * fit * (0.42 + 0.10 * easeOut) + 24 * scale)
+        for side in [-1.0, 1.0] as [CGFloat] {
+            let sx = rect.midX + side * halfSpan
+            let sy = rect.midY - side * 5 * scale
+            let sr = (burst ? 12.0 : 8.5) * scale * (0.82 + 0.24 * CGFloat(sin(elapsed * 3.6 + Double(side))))
+            let star = CGMutablePath()
+            star.move(to: CGPoint(x: sx, y: sy + sr))
+            star.addQuadCurve(to: CGPoint(x: sx + sr, y: sy), control: CGPoint(x: sx + sr * 0.16, y: sy + sr * 0.16))
+            star.addQuadCurve(to: CGPoint(x: sx, y: sy - sr), control: CGPoint(x: sx + sr * 0.16, y: sy - sr * 0.16))
+            star.addQuadCurve(to: CGPoint(x: sx - sr, y: sy), control: CGPoint(x: sx - sr * 0.16, y: sy - sr * 0.16))
+            star.addQuadCurve(to: CGPoint(x: sx, y: sy + sr), control: CGPoint(x: sx - sr * 0.16, y: sy + sr * 0.16))
+            ctx.addPath(star)
+            ctx.setFillColor(AMColors.withAlpha(burst ? AMColors.auroraWarm : AMColors.goldBright, fade * 0.78))
+            ctx.fillPath()
+        }
+
+        // 4. Sweeping Heroic Typography Entry (smooth bold scale-down + effortless glide + clockwise -3.2deg tilt)
+        let glideX = (burst ? -34.0 : -18.0) * scale * impact
+        let liftY = (burst ? -6.0 : -10.0) * scale * impact
+        let tiltDeg: CGFloat = -3.2 - (burst ? 2.4 : 1.0) * impact
+        let enterScaleX = fit * gentleBreath * (1.0 + (burst ? 0.24 : 0.13) * impact)
+        let enterScaleY = fit * gentleBreath * (1.0 + (burst ? 0.12 : 0.06) * impact)
+
+        ctx.translateBy(x: rect.midX + glideX, y: rect.midY + liftY)
+        ctx.rotate(by: tiltDeg * .pi / 180)
+        ctx.scaleBy(x: enterScaleX, y: enterScaleY)
+        if burst && impact > 0.005 {
+            ctx.concatenate(CGAffineTransform(a: 1, b: 0, c: -0.14 * impact, d: 1, tx: 0, ty: 0))
+        }
+
+        // 5. Silky Motion-Streak Echo sweeping cleanly behind the text on arrival
+        if let aura, elapsed < 0.62 {
+            let sp = CGFloat(elapsed / 0.62)
+            let sInv = 1.0 - sp
+            ctx.saveGState()
+            ctx.setAlpha(fade * (burst ? 0.50 : 0.32) * sInv * sInv)
+            ctx.translateBy(x: -42 * scale * sInv * sInv, y: 0)
+            ctx.scaleBy(x: 1.0 + 0.32 * sInv * sInv, y: 1.0)
+            ctx.draw(aura, in: dest)
+            ctx.restoreGState()
+        }
+
+        // 6. Smooth Coalescing Chromatic Afterimage (glides smoothly from wide split -> 0, ZERO wobble!)
+        if let red, elapsed < (burst ? 0.62 : 0.40) {
+            let dur = burst ? 0.62 : 0.40
+            let p = CGFloat(elapsed / dur)
+            let smoothSpread = pow(1.0 - p, 2.6)
+            let dx = (burst ? 18.0 : 8.5) * scale * smoothSpread
+            let dy = (burst ? 4.0 : 2.0) * scale * smoothSpread
+            ctx.setAlpha(fade * (burst ? 0.52 : 0.30) * smoothSpread)
+            ctx.draw(red, in: dest.offsetBy(dx: -dx, dy: dy))
+            if let blue {
+                ctx.setAlpha(fade * 0.46 * smoothSpread)
+                ctx.draw(blue, in: dest.offsetBy(dx: dx, dy: -dy))
+            }
+        }
+
+        // 7. Luminous Rose-Gold Bloom Aura + Razor-Sharp Champagne-Gold Core Text
+        if let aura {
+            ctx.setAlpha(fade * (burst ? 0.42 : 0.26))
+            ctx.draw(aura, in: dest)
+        }
+        ctx.setAlpha(fade * (burst ? 0.76 : 0.54))
+        ctx.draw(gold, in: dest)
+    }
+}
+
+struct StageLyric {
+    let projection: StageProjection
+    let cue: LyricCue
+    let line: CTLine
+    let width: CGFloat
+
+    init(_ cue: LyricCue, width canvasWidth: CGFloat, scale: CGFloat) {
+        self.cue = cue
+        projection = StageProjection(cue: cue, width: canvasWidth, scale: scale)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): makeFont("HiraMinProN-W6", size: 33 * scale),
+            NSAttributedString.Key(kCTKernAttributeName as String): 1.4 * scale,
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+        ]
+        line = CTLineCreateWithAttributedString(NSAttributedString(string: cue.text, attributes: attrs))
+        width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    func drawBackdrop(in ctx: CGContext, rect: CGRect, time: Double) {
+        projection.draw(in: ctx, rect: rect, elapsed: time - cue.start, remaining: cue.end - time)
+    }
+
+    func draw(in ctx: CGContext, rect: CGRect, time: Double, opacity: CGFloat = 1.0) {
+        guard rect.height > 1, opacity > 0.005 else { return }
+        let scale = rect.height / 58.0
+        let elapsed = time - cue.start
+        let remaining = cue.end - time
+        if elapsed < 0 || remaining <= 0 { return }
+        let enter = CGFloat(min(1, elapsed / 0.36))
+        let progress = max(0, min(1, CGFloat(elapsed / max(0.001, cue.end - cue.start))))
+        let fit = min(1, rect.width * 0.90 / max(1, width))
+        let baseAlpha = max(0, min(enter, CGFloat(min(1, remaining / 0.22)))) * opacity
+        if baseAlpha <= 0.005 { return }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: rect)
+
+        // Soft radial rose-gold stage halo behind foreground lyric
+        drawRadialGlow(
+            ctx: ctx,
+            center: CGPoint(x: rect.midX, y: rect.midY),
+            radius: min(rect.width * 0.44, max(160 * scale, width * fit * 0.62)),
+            color: cue.burst == true ? AMColors.roseGlow : AMColors.crimsonLit,
+            maxAlpha: baseAlpha * (cue.burst == true ? 0.30 : 0.18)
+        )
+
+        ctx.setAlpha(baseAlpha)
+        ctx.translateBy(x: rect.midX, y: rect.midY - (9 + 8 * pow(1 - enter, 2)) * scale)
+        ctx.scaleBy(x: fit, y: fit)
+        ctx.textMatrix = .identity
+        let start = CGPoint(x: -width / 2, y: 0)
+        ctx.textPosition = start
+        ctx.setFillColor(AMColors.muted)
+        ctx.setShadow(offset: .zero, blur: 7 * scale, color: AMColors.crimson)
+        CTLineDraw(line, ctx)
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: start.x - 16 * scale, y: -12 * scale, width: width * progress + 16 * scale, height: 56 * scale))
+        ctx.textPosition = start
+        ctx.setFillColor(AMColors.goldBright)
+        ctx.setShadow(offset: .zero, blur: 6 * scale, color: cue.burst == true ? AMColors.roseGlow : AMColors.gold)
+        CTLineDraw(line, ctx)
+        ctx.restoreGState()
+        let slash = min(width * 0.72, 320 * scale) * (1 - pow(1 - enter, 3))
+        let rule = CGRect(x: -slash / 2, y: -9 * scale, width: slash, height: 2.0 * scale)
+        if slash > 0 {
+            drawLinearGradient(ctx: ctx, rect: rule, colors: [AMColors.withAlpha(AMColors.roseGlow, 0), AMColors.roseGlow, AMColors.auroraWarm, AMColors.withAlpha(AMColors.goldBright, 0)], start: CGPoint(x: rule.minX, y: 0), end: CGPoint(x: rule.maxX, y: 0))
+        }
+    }
+}
+
 func measureWrappedHeight(text: String, width: CGFloat, font: CTFont, lineSpacing: CGFloat = 6) -> CGFloat {
     if text.isEmpty { return 0 }
     let pStyle = makeParagraphStyle(alignment: .left, lineSpacing: lineSpacing)
@@ -448,9 +735,9 @@ func drawRadialGlow(ctx: CGContext, center: CGPoint, radius: CGFloat, color: CGC
     }
 }
 
-// MARK: - Ave Mujica Signature Visual Motifs (Clockwork Gears, Crescent Moon, Rose Window, Downlights, Rose Petals, Mask)
+// MARK: - Ave Mujica Luxury Visual Motifs (Celestial Rose-Window Filigree, Crescent Moon, Downlights, Rose Petals, HD Emblems)
 
-// 1. Intricate Astronomical Clockwork Gear & Astrolabe Ring (Moon & Gear destiny motif)
+// 1. Haute-Horlogerie Celestial Rose-Window & Astrolabe Filigree Halo (replaces clunky cogwheel gears!)
 func drawClockworkGear(
     ctx: CGContext,
     center: CGPoint,
@@ -468,58 +755,76 @@ func drawClockworkGear(
     ctx.rotate(by: rotation)
 
     let outerR = radius
-    let toothBaseR = radius * 0.90
-    let rimInnerR = radius * 0.74
-    let hubR = radius * 0.24
+    let midR = radius * 0.86
+    let roseR = radius * 0.72
+    let innerR = radius * 0.42
 
-    // Gear teeth ring
+    // Delicate hairline concentric celestial rings (outer broken orbital arc + fine inner circles)
     ctx.setStrokeColor(color)
-    ctx.setLineWidth(1.4 * scale)
-    let step = (2.0 * CGFloat.pi) / CGFloat(max(6, teeth))
-    let gearPath = CGMutablePath()
-    for i in 0..<teeth {
+    ctx.setLineWidth(0.95 * scale)
+    ctx.setLineDash(phase: 0, lengths: [16 * scale, 10 * scale, 4 * scale, 10 * scale])
+    ctx.strokeEllipse(in: CGRect(x: -outerR, y: -outerR, width: outerR * 2, height: outerR * 2))
+
+    ctx.setLineDash(phase: 0, lengths: [])
+    ctx.setLineWidth(1.15 * scale)
+    ctx.strokeEllipse(in: CGRect(x: -midR, y: -midR, width: midR * 2, height: midR * 2))
+    ctx.setLineWidth(0.75 * scale)
+    ctx.strokeEllipse(in: CGRect(x: -roseR, y: -roseR, width: roseR * 2, height: roseR * 2))
+    ctx.strokeEllipse(in: CGRect(x: -innerR, y: -innerR, width: innerR * 2, height: innerR * 2))
+
+    // Cathedral stained-glass 8-petal gothic lancet rose-window filigree
+    let petals = 8
+    let step = (2.0 * CGFloat.pi) / CGFloat(petals)
+    ctx.setLineWidth(0.95 * scale)
+    for i in 0..<petals {
         let a0 = CGFloat(i) * step
-        let a1 = a0 + step * 0.22
-        let a2 = a0 + step * 0.48
-        let a3 = a0 + step * 0.70
-        let p0 = CGPoint(x: toothBaseR * cos(a0), y: toothBaseR * sin(a0))
-        let p1 = CGPoint(x: outerR * cos(a1), y: outerR * sin(a1))
-        let p2 = CGPoint(x: outerR * cos(a2), y: outerR * sin(a2))
-        let p3 = CGPoint(x: toothBaseR * cos(a3), y: toothBaseR * sin(a3))
-        if i == 0 { gearPath.move(to: p0) } else { gearPath.addLine(to: p0) }
-        gearPath.addLine(to: p1)
-        gearPath.addLine(to: p2)
-        gearPath.addLine(to: p3)
+        let aMid = a0 + step * 0.5
+        let tip = CGPoint(x: midR * cos(a0), y: midR * sin(a0))
+        let base = CGPoint(x: innerR * cos(a0), y: innerR * sin(a0))
+        let leftCtrl = CGPoint(x: roseR * 1.04 * cos(a0 - step * 0.24), y: roseR * 1.04 * sin(a0 - step * 0.24))
+        let rightCtrl = CGPoint(x: roseR * 1.04 * cos(a0 + step * 0.24), y: roseR * 1.04 * sin(a0 + step * 0.24))
+
+        let petal = CGMutablePath()
+        petal.move(to: base)
+        petal.addQuadCurve(to: tip, control: leftCtrl)
+        petal.addQuadCurve(to: base, control: rightCtrl)
+        ctx.addPath(petal)
+        ctx.strokePath()
+
+        // Fine secondary radial ray to outer ring
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: roseR * cos(aMid), y: roseR * sin(aMid)))
+        ctx.addLine(to: CGPoint(x: outerR * 0.96 * cos(aMid), y: outerR * 0.96 * sin(aMid)))
+        ctx.strokePath()
     }
-    gearPath.closeSubpath()
-    ctx.addPath(gearPath)
+
+    // 4 orbiting delicate 4-point diamond stars along outer celestial ring
+    ctx.setFillColor(color)
+    for s in 0..<4 {
+        let ang = CGFloat(s) * (CGFloat.pi * 0.5)
+        let sx = outerR * cos(ang)
+        let sy = outerR * sin(ang)
+        let sr = max(3.5, min(9.5, radius * 0.045))
+        let star = CGMutablePath()
+        star.move(to: CGPoint(x: sx, y: sy + sr))
+        star.addQuadCurve(to: CGPoint(x: sx + sr, y: sy), control: CGPoint(x: sx + sr * 0.16, y: sy + sr * 0.16))
+        star.addQuadCurve(to: CGPoint(x: sx, y: sy - sr), control: CGPoint(x: sx + sr * 0.16, y: sy - sr * 0.16))
+        star.addQuadCurve(to: CGPoint(x: sx - sr, y: sy), control: CGPoint(x: sx - sr * 0.16, y: sy - sr * 0.16))
+        star.addQuadCurve(to: CGPoint(x: sx, y: sy + sr), control: CGPoint(x: sx - sr * 0.16, y: sy + sr * 0.16))
+        ctx.addPath(star)
+        ctx.fillPath()
+    }
+
+    // Subtle inscribed gothic 4-point diamond inside inner ring
+    ctx.setLineWidth(0.75 * scale)
+    ctx.beginPath()
+    ctx.move(to: CGPoint(x: 0, y: innerR))
+    ctx.addLine(to: CGPoint(x: innerR, y: 0))
+    ctx.addLine(to: CGPoint(x: 0, y: -innerR))
+    ctx.addLine(to: CGPoint(x: -innerR, y: 0))
+    ctx.closePath()
     ctx.strokePath()
 
-    // Inner concentric astrolabe rings & Roman spokes
-    ctx.strokeEllipse(in: CGRect(x: -rimInnerR, y: -rimInnerR, width: rimInnerR * 2, height: rimInnerR * 2))
-    ctx.strokeEllipse(in: CGRect(x: -hubR, y: -hubR, width: hubR * 2, height: hubR * 2))
-
-    let spokes = 6
-    for s in 0..<spokes {
-        let ang = CGFloat(s) * (2.0 * CGFloat.pi / CGFloat(spokes))
-        ctx.beginPath()
-        ctx.move(to: CGPoint(x: hubR * cos(ang), y: hubR * sin(ang)))
-        ctx.addLine(to: CGPoint(x: rimInnerR * cos(ang), y: rimInnerR * sin(ang)))
-        ctx.strokePath()
-    }
-
-    // Fine astronomical degree ticks inside rim
-    let tickOuter = rimInnerR * 0.94
-    let tickInner = rimInnerR * 0.85
-    ctx.setLineWidth(0.8 * scale)
-    for t in 0..<36 {
-        let ang = CGFloat(t) * (2.0 * CGFloat.pi / 36.0)
-        let inner = (t % 3 == 0) ? (rimInnerR * 0.80) : tickInner
-        ctx.beginPath()
-        ctx.move(to: CGPoint(x: inner * cos(ang), y: inner * sin(ang)))
-        ctx.addLine(to: CGPoint(x: tickOuter * cos(ang), y: tickOuter * sin(ang)))
-        ctx.strokePath()
-    }
     ctx.restoreGState()
 }
 
@@ -570,45 +875,37 @@ func drawCrescentMoon(ctx: CGContext, center: CGPoint, radius: CGFloat, tilt: CG
     ctx.restoreGState()
 }
 
-// 3. Stylized Venetian Masquerade Half-Mask Emblem (Secret Masquerade motif)
-func drawMasqueradeMaskEmblem(ctx: CGContext, center: CGPoint, width: CGFloat, alpha: CGFloat, scale: CGFloat) {
-    if alpha <= 0.005 { return }
-    ctx.saveGState()
-    ctx.setAlpha(alpha)
-    let hw = width * 0.5
-    let hh = width * 0.24
-    ctx.translateBy(x: center.x, y: center.y)
+// 3. Official HD Ave Mujica / Prima Aurora Emblem Texture Renderer (replaces ugly hand-drawn mask!)
+func drawEmblemImage(
+    ctx: CGContext,
+    image: CGImage?,
+    center: CGPoint,
+    maxWidth: CGFloat,
+    maxHeight: CGFloat,
+    alpha: CGFloat,
+    scale: CGFloat,
+    glow: Bool = true
+) {
+    guard let img = image, alpha > 0.005 else { return }
+    let iw = CGFloat(img.width)
+    let ih = CGFloat(img.height)
+    let s = min(maxWidth / max(1, iw), maxHeight / max(1, ih))
+    let dw = iw * s
+    let dh = ih * s
+    let dest = CGRect(x: center.x - dw / 2, y: center.y - dh / 2, width: dw, height: dh)
 
-    let mask = CGMutablePath()
-    // Sweeping winged masquerade silhouette
-    mask.move(to: CGPoint(x: 0, y: hh * 0.55))
-    mask.addCurve(to: CGPoint(x: hw, y: hh * 0.95), control1: CGPoint(x: hw * 0.35, y: hh * 1.15), control2: CGPoint(x: hw * 0.72, y: hh * 1.10))
-    mask.addCurve(to: CGPoint(x: hw * 0.72, y: -hh * 0.75), control1: CGPoint(x: hw * 1.05, y: hh * 0.20), control2: CGPoint(x: hw * 0.92, y: -hh * 0.55))
-    mask.addCurve(to: CGPoint(x: 0, y: -hh * 0.95), control1: CGPoint(x: hw * 0.45, y: -hh * 0.95), control2: CGPoint(x: hw * 0.16, y: -hh * 0.30))
-    mask.addCurve(to: CGPoint(x: -hw * 0.72, y: -hh * 0.75), control1: CGPoint(x: -hw * 0.16, y: -hh * 0.30), control2: CGPoint(x: -hw * 0.45, y: -hh * 0.95))
-    mask.addCurve(to: CGPoint(x: -hw, y: hh * 0.95), control1: CGPoint(x: -hw * 0.92, y: -hh * 0.55), control2: CGPoint(x: -hw * 1.05, y: hh * 0.20))
-    mask.addCurve(to: CGPoint(x: 0, y: hh * 0.55), control1: CGPoint(x: -hw * 0.72, y: hh * 1.10), control2: CGPoint(x: -hw * 0.35, y: hh * 1.15))
-    mask.closeSubpath()
-
-    // Almond eye cutouts
-    for side in [-1.0, 1.0] as [CGFloat] {
-        let ex = side * hw * 0.44
-        let ew = hw * 0.30
-        let eh = hh * 0.34
-        mask.move(to: CGPoint(x: ex - ew, y: 0))
-        mask.addQuadCurve(to: CGPoint(x: ex + ew, y: hh * 0.12 * side * side), control: CGPoint(x: ex, y: eh * 1.25))
-        mask.addQuadCurve(to: CGPoint(x: ex - ew, y: 0), control: CGPoint(x: ex, y: -eh * 1.05))
-        mask.closeSubpath()
+    if glow {
+        drawRadialGlow(ctx: ctx, center: center, radius: max(dw, dh) * 0.78, color: AMColors.roseGlow, maxAlpha: 0.34 * alpha)
+        drawRadialGlow(ctx: ctx, center: center, radius: max(dw, dh) * 0.50, color: AMColors.auroraWarm, maxAlpha: 0.38 * alpha)
     }
 
-    ctx.addPath(mask)
-    ctx.setFillColor(AMColors.withAlpha(AMColors.velvet, 0.65))
-    ctx.fillPath(using: .evenOdd)
-
-    ctx.addPath(mask)
-    ctx.setStrokeColor(AMColors.goldBright)
-    ctx.setLineWidth(1.5 * scale)
-    ctx.strokePath()
+    ctx.saveGState()
+    ctx.setAlpha(alpha)
+    ctx.interpolationQuality = .high
+    if glow {
+        ctx.setShadow(offset: CGSize(width: 0, height: -2 * scale), blur: 14 * scale, color: AMColors.withAlpha(AMColors.crimsonLit, 0.55))
+    }
+    ctx.draw(img, in: dest)
     ctx.restoreGState()
 }
 
@@ -648,52 +945,129 @@ func drawStageDownlights(ctx: CGContext, w: CGFloat, h: CGFloat, timeSec: Double
     }
 }
 
-// 5. Tumbling Crimson Rose Petals & Rising Golden Stardust
+// 5. Rich Ave Mujica Celestial Nebula Clouds, Twinkling Diamond Starfield & Layered Crimson-Gold Rose Petals
 func drawRosePetalsAndStardust(ctx: CGContext, w: CGFloat, h: CGFloat, timeSec: Double, energy: CGFloat, alpha: CGFloat) {
     if alpha <= 0.01 { return }
+    let sc = min(w, h) / 1080.0
     ctx.saveGState()
-    // Golden stardust motes rising softly
-    for i in 0..<34 {
+
+    // Layer 1: Soft Drifting Celestial Nebula Wisps & Bokeh Orbs along stage atmosphere (never muddies photos!)
+    let nebulaSpecs: [(CGFloat, CGFloat, CGFloat, CGColor, Double)] = [
+        (0.10, 0.86, 210, AMColors.roseGlow,   0.25),
+        (0.88, 0.16, 230, AMColors.violet,     1.10),
+        (0.08, 0.22, 185, AMColors.crimsonLit, 2.35),
+        (0.92, 0.82, 195, AMColors.auroraWarm, 3.40),
+        (0.50, 0.92, 220, AMColors.crimson,    4.15),
+        (0.46, 0.08, 175, AMColors.violet,     5.05),
+        (0.76, 0.56, 160, AMColors.roseGlow,   6.20),
+    ]
+    for (bx, by, baseR, col, phase) in nebulaSpecs {
+        let nx = (bx + CGFloat(sin(timeSec * 0.22 + phase)) * 0.045) * w
+        let ny = (by + CGFloat(cos(timeSec * 0.18 + phase * 1.3)) * 0.035) * h
+        let pulse = 0.85 + 0.22 * CGFloat(sin(timeSec * 0.75 + phase))
+        let nebulaAlpha = (0.075 + 0.045 * energy) * pulse * alpha
+        drawRadialGlow(ctx: ctx, center: CGPoint(x: nx, y: ny), radius: baseR * sc * pulse, color: col, maxAlpha: nebulaAlpha)
+    }
+
+    // Layer 2: Luminous Rising Stardust & Bokeh Sparks (58 motes with soft glowing halos on key sparks)
+    for i in 0..<58 {
         let seed = Double(i) * 1.6180339887
         let bx = CGFloat((sin(seed * 12.9898) * 43758.5453).truncatingRemainder(dividingBy: 1.0))
         let xFrac = bx < 0 ? bx + 1 : bx
-        let speed = 0.018 + Double(i % 5) * 0.007
+        let speed = 0.016 + Double(i % 6) * 0.0065
         let yRaw = (seed * 0.37 + timeSec * speed).truncatingRemainder(dividingBy: 1.0)
-        let x = xFrac * w + CGFloat(sin(timeSec * 0.9 + seed) * 16.0)
+        let x = xFrac * w + CGFloat(sin(timeSec * 0.85 + seed) * 20.0) * sc
         let y = CGFloat(yRaw) * h
-        let rad = CGFloat(1.1 + Double(i % 3) * 0.9)
-        let twinkle = CGFloat(0.25 + 0.42 * (0.5 + 0.5 * sin(timeSec * 2.8 + seed * 5.0)))
-        ctx.setFillColor(AMColors.withAlpha(i % 4 == 0 ? AMColors.auroraWarm : AMColors.goldBright, twinkle * alpha))
+        let rad = CGFloat(1.35 + Double(i % 4) * 0.78) * sc
+        let twinkle = CGFloat(0.32 + 0.52 * (0.5 + 0.5 * sin(timeSec * 3.1 + seed * 5.0)))
+        let col: CGColor
+        if i % 5 == 0 { col = AMColors.roseGlow }
+        else if i % 3 == 0 { col = AMColors.auroraWarm }
+        else { col = AMColors.goldBright }
+
+        // Soft glowing bokeh halo on every 3rd stardust spark
+        if i % 3 == 0 {
+            drawRadialGlow(ctx: ctx, center: CGPoint(x: x, y: y), radius: rad * 5.2, color: col, maxAlpha: twinkle * 0.34 * alpha)
+        }
+        ctx.setFillColor(AMColors.withAlpha(col, twinkle * alpha))
         ctx.fillEllipse(in: CGRect(x: x - rad, y: y - rad, width: rad * 2, height: rad * 2))
     }
 
-    // 16 Crimson Rose Petals drifting & fluttering diagonally downward
+    // Layer 3: 18 Crisp Twinkling 4-Point Celestial Diamond Starlight Glints
+    for i in 0..<18 {
+        let seed = Double(i) * 3.14159265
+        let rx = CGFloat((sin(seed * 41.31) * 19283.17).truncatingRemainder(dividingBy: 1.0))
+        let ry = CGFloat((cos(seed * 27.97) * 31947.23).truncatingRemainder(dividingBy: 1.0))
+        let sx = (rx < 0 ? rx + 1 : rx) * w
+        let sy = (ry < 0 ? ry + 1 : ry) * h
+        let blink = CGFloat(0.5 + 0.5 * sin(timeSec * (2.4 + Double(i % 4) * 0.7) + seed * 4.0))
+        let sparkle = pow(blink, 2.2)
+        if sparkle < 0.14 { continue }
+        let sr = (4.8 + CGFloat(i % 3) * 2.4) * sc * (0.65 + 0.45 * sparkle)
+        let starCol = (i % 3 == 0) ? AMColors.auroraWarm : ((i % 3 == 1) ? AMColors.goldBright : AMColors.roseGlow)
+
+        drawRadialGlow(ctx: ctx, center: CGPoint(x: sx, y: sy), radius: sr * 2.6, color: starCol, maxAlpha: sparkle * 0.28 * alpha)
+        let star = CGMutablePath()
+        star.move(to: CGPoint(x: sx, y: sy + sr))
+        star.addQuadCurve(to: CGPoint(x: sx + sr, y: sy), control: CGPoint(x: sx + sr * 0.16, y: sy + sr * 0.16))
+        star.addQuadCurve(to: CGPoint(x: sx, y: sy - sr), control: CGPoint(x: sx + sr * 0.16, y: sy - sr * 0.16))
+        star.addQuadCurve(to: CGPoint(x: sx - sr, y: sy), control: CGPoint(x: sx - sr * 0.16, y: sy - sr * 0.16))
+        star.addQuadCurve(to: CGPoint(x: sx, y: sy + sr), control: CGPoint(x: sx - sr * 0.16, y: sy + sr * 0.16))
+        ctx.addPath(star)
+        ctx.setFillColor(AMColors.withAlpha(starCol, (0.45 + 0.50 * sparkle) * alpha))
+        ctx.fillPath()
+    }
+
+    // Layer 4: 28 Layered Sculpted Crimson & Gold-Rimmed Rose Petals fluttering diagonally across the theater
     let speedBoost = 1.0 + Double(energy) * 0.55
-    for i in 0..<16 {
+    for i in 0..<28 {
         let seed = Double(i) * 2.3999632
         let rx = (sin(seed * 78.233) * 43758.5453).truncatingRemainder(dividingBy: 1.0)
-        let startX = CGFloat(rx < 0 ? rx + 1 : rx)
-        let fallSpeed = (0.032 + Double(i % 4) * 0.011) * speedBoost
+        var startX = CGFloat(rx < 0 ? rx + 1 : rx)
+        let isForeground = (i >= 22)
+        // Bias foreground larger petals gently toward outer perimeter so they frame photos without obscuring faces!
+        if isForeground {
+            startX = (i % 2 == 0) ? (startX * 0.22) : (0.78 + startX * 0.22)
+        }
+        let fallSpeed = (isForeground ? 0.044 : (0.026 + Double(i % 4) * 0.010)) * speedBoost
         let prog = (seed * 0.41 + timeSec * fallSpeed).truncatingRemainder(dividingBy: 1.0)
-        let y = (1.0 - CGFloat(prog)) * (h + 40) - 20
-        let sway = CGFloat(sin(timeSec * 1.4 + seed * 3.0)) * 34.0
-        let x = (startX * w + sway - CGFloat(prog) * w * 0.10 + w).truncatingRemainder(dividingBy: w)
-        let rot = CGFloat(timeSec * (1.1 + Double(i % 3) * 0.4) + seed)
-        let flutter = CGFloat(0.45 + 0.55 * abs(cos(timeSec * 2.2 + seed)))
-        let pw = CGFloat(6.5 + Double(i % 3) * 2.4) * (min(w, h) / 1080.0)
-        let ph = pw * 0.62 * flutter
+        let y = (1.0 - CGFloat(prog)) * (h + 60 * sc) - 30 * sc
+        let sway = CGFloat(sin(timeSec * (1.2 + Double(i % 3) * 0.35) + seed * 3.0)) * (isForeground ? 48.0 : 36.0) * sc
+        let x = (startX * w + sway - CGFloat(prog) * w * 0.11 + w).truncatingRemainder(dividingBy: w)
+        let rot = CGFloat(timeSec * (0.95 + Double(i % 4) * 0.38) + seed)
+        let flutter = CGFloat(0.42 + 0.58 * abs(cos(timeSec * 2.1 + seed)))
+        let pw = (isForeground ? CGFloat(11.5 + Double(i % 3) * 2.6) : CGFloat(6.8 + Double(i % 4) * 2.1)) * sc
+        let ph = pw * 0.66 * flutter
 
         ctx.saveGState()
         ctx.translateBy(x: x, y: y)
         ctx.rotate(by: rot)
+
+        // Organic curved rose-petal silhouette with gentle heart-notch contour
         let petal = CGMutablePath()
         petal.move(to: CGPoint(x: -pw, y: 0))
-        petal.addQuadCurve(to: CGPoint(x: pw, y: 0), control: CGPoint(x: 0, y: ph * 1.4))
-        petal.addQuadCurve(to: CGPoint(x: -pw, y: 0), control: CGPoint(x: 0, y: -ph * 0.9))
+        petal.addCurve(to: CGPoint(x: pw, y: ph * 0.15), control1: CGPoint(x: -pw * 0.35, y: ph * 1.45), control2: CGPoint(x: pw * 0.55, y: ph * 1.25))
+        petal.addCurve(to: CGPoint(x: -pw, y: 0), control1: CGPoint(x: pw * 0.40, y: -ph * 1.05), control2: CGPoint(x: -pw * 0.45, y: -ph * 0.85))
+        petal.closeSubpath()
+
+        let col: CGColor
+        if i % 4 == 0 { col = AMColors.roseGlow }
+        else if i % 4 == 1 { col = AMColors.crimsonLit }
+        else if i % 4 == 2 { col = AMColors.crimson }
+        else { col = AMColors.goldBright }
+
+        let pAlpha: CGFloat = (isForeground ? 0.56 : (i < 10 ? 0.40 : 0.62)) * alpha
         ctx.addPath(petal)
-        let col = (i % 3 == 0) ? AMColors.roseGlow : AMColors.crimsonLit
-        ctx.setFillColor(AMColors.withAlpha(col, 0.36 * alpha))
+        ctx.setFillColor(AMColors.withAlpha(col, pAlpha))
         ctx.fillPath()
+
+        // Delicate champagne-gold sheen rim on crimson/rose petals for premium visibility
+        if i % 4 != 3 {
+            ctx.addPath(petal)
+            ctx.setStrokeColor(AMColors.withAlpha(AMColors.auroraWarm, pAlpha * 0.55))
+            ctx.setLineWidth(0.75 * sc)
+            ctx.strokePath()
+        }
         ctx.restoreGState()
     }
     ctx.restoreGState()
@@ -1142,8 +1516,7 @@ func drawPhotoCell(
         let pad = 5.0 * scale
         let availW = max(20, rect.width - pad * 2)
         let availH = max(20, rect.height - pad * 2)
-        let fgZoom = 1.0 + (zoom - 1.0) * 0.45
-        let fgS = min(availW / iw, availH / ih) * min(1.03, fgZoom)
+        let fgS = min(availW / iw, availH / ih) * min(1.0, 0.987 + (zoom - 1.0) * 0.45)
         let dw = iw * fgS
         let dh = ih * fgS
         let fgRect = CGRect(x: rect.midX - dw / 2, y: rect.midY - dh / 2, width: dw, height: dh)
@@ -1185,13 +1558,15 @@ func drawPhotoCell(
 
 struct LayoutMetrics {
     let outerFrame: CGRect
+    let projectionRect: CGRect
+    let lyricRect: CGRect
     let timelineRect: CGRect
     let stageRect: CGRect
     let panelRect: CGRect
     let literaryCardRect: CGRect
 }
 
-func computeLayoutMetrics(w: CGFloat, h: CGFloat) -> LayoutMetrics {
+func computeLayoutMetrics(w: CGFloat, h: CGFloat, hasLyrics: Bool) -> LayoutMetrics {
     let scale = min(w, h) / 1080.0
     let isPortrait = h > w
     let margin = 26.0 * scale
@@ -1200,11 +1575,14 @@ func computeLayoutMetrics(w: CGFloat, h: CGFloat) -> LayoutMetrics {
     let innerX = margin + innerPad
     let innerW = w - innerX * 2
 
-    let railH = (isPortrait ? 62.0 : 54.0) * scale
-    let timelineRect = CGRect(x: innerX, y: margin + 15 * scale, width: innerW, height: railH)
+    let railH = (isPortrait ? 80.0 : 70.0) * scale
+    let timelineRect = CGRect(x: innerX, y: margin + 14 * scale, width: innerW, height: railH)
 
-    let contentBottom = timelineRect.maxY + 14 * scale
-    let contentTop = h - margin - innerPad
+    let lyricRect = CGRect(x: innerX, y: timelineRect.maxY, width: innerW, height: hasLyrics ? 58 * scale : 0)
+    let contentBottom = lyricRect.maxY + 12 * scale
+    let projectionHeight = hasLyrics ? (isPortrait ? 132.0 : 96.0) * scale : 0
+    let contentTop = h - margin - innerPad - projectionHeight
+    let projectionRect = CGRect(x: innerX, y: contentTop, width: innerW, height: projectionHeight)
     let contentH = max(100, contentTop - contentBottom)
 
     let stageRect: CGRect
@@ -1231,6 +1609,8 @@ func computeLayoutMetrics(w: CGFloat, h: CGFloat) -> LayoutMetrics {
 
     return LayoutMetrics(
         outerFrame: outerFrame,
+        projectionRect: projectionRect,
+        lyricRect: lyricRect,
         timelineRect: timelineRect,
         stageRect: stageRect,
         panelRect: panelRect,
@@ -1265,12 +1645,13 @@ func drawContinuousTimelineRail(
     ctx.clip()
 
     let midY = rect.midY
-    // Reserve left 165px for ACT chapter label, remaining right zone is the continuous scrolling date tape
-    let leftZoneW = 165.0 * scale
+    // Reserve left zone for ACT chapter label, remaining right zone is the continuous scrolling date tape
+    let isCompactRail = rect.width < 1100 * scale
+    let leftZoneW = (isCompactRail ? 176.0 : 196.0) * scale
     let tapeLeft = rect.minX + leftZoneW
     let tapeRight = rect.maxX - 18 * scale
     let tapeCenterX = (tapeLeft + tapeRight) * 0.5
-    let stepW = min(230.0 * scale, (tapeRight - tapeLeft) / 3.4)
+    let stepW = min(255.0 * scale, (tapeRight - tapeLeft) / 3.1)
 
     // Continuous mechanical ruler ticks scrolling pixel-by-pixel with continuousCursor!
     let subTicks = 6
@@ -1288,8 +1669,8 @@ func drawContinuousTimelineRail(
         let tx = tapeCenterX + CGFloat(t) * tickSpacing - fracOffset + floor(continuousCursor - CGFloat(currentIndex)) * 0
         if tx < tapeLeft || tx > tapeRight { continue }
         let isMajor = (t % subTicks == 0)
-        let th: CGFloat = (isMajor ? 7.5 : 3.8) * scale
-        ctx.setStrokeColor(AMColors.withAlpha(AMColors.gold, isMajor ? 0.42 : 0.18))
+        let th: CGFloat = (isMajor ? 9.0 : 4.5) * scale
+        ctx.setStrokeColor(AMColors.withAlpha(AMColors.gold, isMajor ? 0.45 : 0.18))
         ctx.beginPath()
         ctx.move(to: CGPoint(x: tx, y: rect.maxY - 2 * scale))
         ctx.addLine(to: CGPoint(x: tx, y: rect.maxY - 2 * scale - th))
@@ -1299,27 +1680,35 @@ func drawContinuousTimelineRail(
     // Smooth continuous year progress bar along bottom edge
     let smoothOverall = (continuousCursor + 1.0) / CGFloat(totalSlides)
     let progW = (rect.width - 28 * scale) * max(0.01, min(1.0, smoothOverall))
-    ctx.setFillColor(AMColors.withAlpha(AMColors.crimsonLit, 0.65))
-    ctx.fill(CGRect(x: rect.minX + 14 * scale, y: rect.minY + 2.5 * scale, width: progW, height: 2.5 * scale))
+    ctx.setFillColor(AMColors.withAlpha(AMColors.crimsonLit, 0.72))
+    ctx.fill(CGRect(x: rect.minX + 14 * scale, y: rect.minY + 3.0 * scale, width: progW, height: 3.0 * scale))
     ctx.setFillColor(AMColors.goldBright)
-    ctx.fill(CGRect(x: rect.minX + 14 * scale + max(0, progW - 26 * scale), y: rect.minY + 2.5 * scale, width: min(26 * scale, progW), height: 2.5 * scale))
+    ctx.fill(CGRect(x: rect.minX + 14 * scale + max(0, progW - 30 * scale), y: rect.minY + 3.0 * scale, width: min(30 * scale, progW), height: 3.0 * scale))
 
-    // Fixed Center Astrolabe Reticle / Spotlight Capsule (dates glide smoothly through it!)
-    let activeFont = makeFont("STSongti-SC-Black", size: 23 * scale)
-    let neighborFont = makeFont("STSongti-SC-Bold", size: 17.5 * scale)
-    let pillW = 196.0 * scale
+    // Fixed Center Enlarged Baroque Spotlight Capsule (prominently highlights current date!)
+    let activeFont = makeFont("STSongti-SC-Black", size: 31.0 * scale)
+    let neighborFont = makeFont("STSongti-SC-Regular", size: 14.5 * scale)
+    let pillW = min(tapeRight - tapeLeft - 40 * scale, 268.0 * scale)
     let pillH = rect.height - 14 * scale
     let reticleRect = CGRect(x: tapeCenterX - pillW / 2, y: midY - pillH / 2, width: pillW, height: pillH)
     let reticlePath = CGPath(roundedRect: reticleRect, cornerWidth: pillH / 2, cornerHeight: pillH / 2, transform: nil)
 
-    drawRadialGlow(ctx: ctx, center: CGPoint(x: tapeCenterX, y: midY), radius: pillW * 0.72, color: AMColors.crimsonLit, maxAlpha: 0.24 + 0.32 * beatFlash)
+    drawRadialGlow(ctx: ctx, center: CGPoint(x: tapeCenterX, y: midY), radius: pillW * 0.80, color: AMColors.crimsonLit, maxAlpha: 0.34 + 0.36 * beatFlash)
     ctx.saveGState()
     ctx.addPath(reticlePath)
-    ctx.setFillColor(AMColors.withAlpha(AMColors.velvetDeep, 0.90))
-    ctx.fillPath()
+    ctx.clip()
+    drawLinearGradient(
+        ctx: ctx,
+        rect: reticleRect,
+        colors: [AMColors.withAlpha(AMColors.crimson, 0.62), AMColors.withAlpha(AMColors.velvetDeep, 0.94), AMColors.withAlpha(AMColors.crimson, 0.62)],
+        start: CGPoint(x: reticleRect.minX, y: midY),
+        end: CGPoint(x: reticleRect.maxX, y: midY)
+    )
+    ctx.restoreGState()
+    ctx.saveGState()
     ctx.addPath(reticlePath)
-    ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.85))
-    ctx.setLineWidth(1.5 * scale)
+    ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.92))
+    ctx.setLineWidth(2.0 * scale)
     ctx.strokePath()
     ctx.restoreGState()
 
@@ -1333,35 +1722,46 @@ func drawContinuousTimelineRail(
         let rel = CGFloat(k) - continuousCursor
         let dx = rel * stepW
         let cx = tapeCenterX + dx
-        if cx < tapeLeft - 100 * scale || cx > tapeRight + 100 * scale { continue }
+        if cx < tapeLeft - 120 * scale || cx > tapeRight + 120 * scale { continue }
 
         let dist = abs(rel)
-        // Smooth continuous scale/color interpolation as a date glides into the center reticle!
-        let focus = max(0.0, 1.0 - dist * 1.15)
+        // Smooth focus curve: center date pops large & bright, neighboring dates shrink & recede!
+        let focus = max(0.0, 1.0 - dist * 1.35)
         let edgeDist = min(cx - tapeLeft, tapeRight - cx)
-        let edgeFade = max(0.0, min(1.0, edgeDist / (65.0 * scale)))
+        let edgeFade = max(0.0, min(1.0, edgeDist / (70.0 * scale)))
 
         let dateOnly = allSlides[k].date // No weekday!
-        if focus > 0.55 {
-            let label = "❖  \(dateOnly)  ❖"
+        if focus > 0.45 {
+            let popScale = 0.86 + 0.18 * focus + 0.04 * beatFlash
+            let label = "❖ \(dateOnly) ❖"
+            ctx.saveGState()
+            ctx.translateBy(x: cx, y: midY)
+            ctx.scaleBy(x: popScale, y: popScale)
+            ctx.setShadow(offset: .zero, blur: 8 * scale, color: AMColors.withAlpha(AMColors.goldBright, 0.55))
             drawCenteredSingleLine(
                 ctx: ctx,
                 text: label,
-                centerX: cx,
-                baselineY: midY - 8.5 * scale,
+                centerX: 0,
+                baselineY: -10.5 * scale,
                 font: activeFont,
-                color: AMColors.withAlpha(AMColors.ink, edgeFade * (0.65 + 0.35 * focus))
+                color: AMColors.withAlpha(AMColors.ink, edgeFade * (0.72 + 0.28 * focus))
             )
+            ctx.restoreGState()
         } else {
-            let alpha = (0.30 + 0.42 * max(0, 1.0 - dist * 0.45)) * edgeFade
+            let shrink = max(0.76, 0.96 - dist * 0.08)
+            let alpha = (0.20 + 0.30 * max(0, 1.0 - dist * 0.45)) * edgeFade
+            ctx.saveGState()
+            ctx.translateBy(x: cx, y: midY)
+            ctx.scaleBy(x: shrink, y: shrink)
             drawCenteredSingleLine(
                 ctx: ctx,
                 text: dateOnly,
-                centerX: cx,
-                baselineY: midY - 6.5 * scale,
+                centerX: 0,
+                baselineY: -5.0 * scale,
                 font: neighborFont,
                 color: AMColors.withAlpha(AMColors.muted, alpha)
             )
+            ctx.restoreGState()
         }
     }
     ctx.restoreGState()
@@ -1369,36 +1769,42 @@ func drawContinuousTimelineRail(
     // Left Fixed ACT Chapter Plaque with subtle vertical gold separator
     ctx.setFillColor(AMColors.withAlpha(AMColors.obsidian, 0.96))
     ctx.fill(CGRect(x: rect.minX, y: rect.minY, width: leftZoneW - 6 * scale, height: rect.height))
-    ctx.setStrokeColor(AMColors.withAlpha(AMColors.gold, 0.35))
-    ctx.setLineWidth(1.0 * scale)
+    ctx.setStrokeColor(AMColors.withAlpha(AMColors.gold, 0.42))
+    ctx.setLineWidth(1.2 * scale)
     ctx.beginPath()
     ctx.move(to: CGPoint(x: tapeLeft - 6 * scale, y: rect.minY + 10 * scale))
     ctx.addLine(to: CGPoint(x: tapeLeft - 6 * scale, y: rect.maxY - 10 * scale))
     ctx.strokePath()
 
-    let actFont = makeFont("STSongti-SC-Bold", size: 17.5 * scale)
+    let actFont = makeFont("STSongti-SC-Bold", size: (isCompactRail ? 17.5 : 19.5) * scale)
     let actColor = (slide.month_changed == true) ? AMColors.goldBright : AMColors.gold
-    drawWrappedText(
-        ctx: ctx,
-        text: "☾ \(slide.act)",
-        rect: CGRect(x: rect.minX + 16 * scale, y: midY - 12 * scale, width: leftZoneW - 24 * scale, height: 24 * scale),
-        font: actFont,
-        color: actColor,
-        alignment: .left,
-        lineSpacing: 1
-    )
+    let actText = "☾ \(slide.act)"
+    let actAvailW = leftZoneW - 22 * scale
+    let actW = max(1, measureSingleLineWidth(text: actText, font: actFont))
+    let actFit = min(1.0, actAvailW / actW)
+    ctx.saveGState()
+    ctx.translateBy(x: rect.minX + 12 * scale, y: midY - 6.5 * scale * actFit)
+    ctx.scaleBy(x: actFit, y: actFit)
+    ctx.textMatrix = .identity
+    let actAttr: [NSAttributedString.Key: Any] = [
+        NSAttributedString.Key(kCTFontAttributeName as String): actFont,
+        NSAttributedString.Key(kCTForegroundColorAttributeName as String): actColor
+    ]
+    let actLine = CTLineCreateWithAttributedString(NSAttributedString(string: actText, attributes: actAttr))
+    ctx.textPosition = .zero
+    CTLineDraw(actLine, ctx)
+    ctx.restoreGState()
 
     ctx.restoreGState()
 }
 
 // MARK: - Pre-Rendered Slide Playbill / Literary Text Content Overlay (Content ONLY, so frame & backdrop never dip!)
 
-func buildPlaybillContentOverlay(w: Int, h: Int, slide: SlideInput) -> CGImage? {
+func buildPlaybillContentOverlay(w: Int, h: Int, slide: SlideInput, layout M: LayoutMetrics, emblem: CGImage?) -> CGImage? {
     let wf = CGFloat(w)
     let hf = CGFloat(h)
     let scale = min(wf, hf) / 1080.0
     let isPortrait = h > w
-    let M = computeLayoutMetrics(w: wf, h: hf)
 
     guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
         return nil
@@ -1427,8 +1833,8 @@ func buildPlaybillContentOverlay(w: Int, h: Int, slide: SlideInput) -> CGImage? 
         ctx.strokePath()
         ctx.restoreGState()
 
-        // Faint masquerade mask watermark inside literary card
-        drawMasqueradeMaskEmblem(ctx: ctx, center: CGPoint(x: card.midX, y: card.minY + 46 * scale), width: 120 * scale, alpha: 0.22, scale: scale)
+        // Subtle official HD Ave Mujica crest watermark inside literary card
+        drawEmblemImage(ctx: ctx, image: emblem, center: CGPoint(x: card.midX, y: card.minY + 46 * scale), maxWidth: 165 * scale, maxHeight: 68 * scale, alpha: 0.28, scale: scale, glow: false)
 
         ctx.setFillColor(AMColors.crimsonLit)
         ctx.fill(CGRect(x: card.midX - 95 * scale, y: card.maxY - 5 * scale, width: 190 * scale, height: 4 * scale))
@@ -1612,7 +2018,7 @@ func buildPlaybillContentOverlay(w: Int, h: Int, slide: SlideInput) -> CGImage? 
             lineSpacing: lineSp
         )
 
-        drawMasqueradeMaskEmblem(ctx: ctx, center: CGPoint(x: panelRect.midX, y: panelRect.minY + 30 * scale), width: 86 * scale, alpha: 0.24, scale: scale)
+        drawEmblemImage(ctx: ctx, image: emblem, center: CGPoint(x: panelRect.midX, y: panelRect.minY + 38 * scale), maxWidth: 148 * scale, maxHeight: 56 * scale, alpha: 0.26, scale: scale, glow: false)
     } else {
         if !slide.day_title.isEmpty {
             let titleFont = makeFont("STSongti-SC-Bold", size: (isPortrait ? 26 : 30.5) * scale)
@@ -1655,25 +2061,229 @@ func buildPlaybillContentOverlay(w: Int, h: Int, slide: SlideInput) -> CGImage? 
     return ctx.makeImage()
 }
 
-// MARK: - Opening & Closing Ave Mujica Masquerade Curtain (Flicker-Free + Parting Velvet Drapes + Moon & Gears!)
+// MARK: - Ave Mujica Cover, Storybook Opening (GIF + Mujica-Framed Map + Cute Stamps), Curtain Interlude & Silent Ending
 
-func drawCurtainCard(
+func drawVelvetDrapes(ctx: CGContext, w: CGFloat, h: CGFloat, closeAmount: CGFloat, scale: CGFloat) {
+    let amt = max(0.0, min(1.0, closeAmount))
+    if amt <= 0.004 { return }
+    let panelW = (w * 0.505) * amt
+    let leftDrape = CGRect(x: 0, y: 0, width: panelW, height: h)
+    let rightDrape = CGRect(x: w - panelW, y: 0, width: panelW, height: h)
+
+    drawLinearGradient(
+        ctx: ctx,
+        rect: leftDrape,
+        colors: [AMColors.voidBg, AMColors.velvetDeep, AMColors.crimson, AMColors.velvetDeep, AMColors.crimsonLit],
+        start: CGPoint(x: 0, y: h * 0.5),
+        end: CGPoint(x: panelW, y: h * 0.5)
+    )
+    drawLinearGradient(
+        ctx: ctx,
+        rect: rightDrape,
+        colors: [AMColors.crimsonLit, AMColors.velvetDeep, AMColors.crimson, AMColors.velvetDeep, AMColors.voidBg],
+        start: CGPoint(x: w - panelW, y: h * 0.5),
+        end: CGPoint(x: w, y: h * 0.5)
+    )
+
+    // Subtle vertical velvet pleats for luxury stage drape depth
+    ctx.saveGState()
+    let pleatStep = 64.0 * scale
+    var px = pleatStep
+    while px < panelW - 14 * scale {
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.24))
+        ctx.fill(CGRect(x: px, y: 0, width: 16 * scale, height: h))
+        ctx.fill(CGRect(x: w - px - 16 * scale, y: 0, width: 16 * scale, height: h))
+        px += pleatStep
+    }
+    ctx.restoreGState()
+
+    // Champagne-gold braided trim along inner edges
+    ctx.saveGState()
+    ctx.setStrokeColor(AMColors.goldBright)
+    ctx.setLineWidth(3.0 * scale)
+    ctx.beginPath()
+    ctx.move(to: CGPoint(x: panelW, y: 0))
+    ctx.addLine(to: CGPoint(x: panelW, y: h))
+    ctx.move(to: CGPoint(x: w - panelW, y: 0))
+    ctx.addLine(to: CGPoint(x: w - panelW, y: h))
+    ctx.strokePath()
+    if amt > 0.94 {
+        drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.5, y: h * 0.5), radius: 220 * scale, color: AMColors.auroraWarm, maxAlpha: 0.26 * ((amt - 0.94) / 0.06))
+    }
+    ctx.restoreGState()
+}
+
+func drawMujicaFramedMap(
+    ctx: CGContext,
+    map: CGImage,
+    rect: CGRect,
+    alpha: CGFloat,
+    reveal: CGFloat,
+    timeSec: Double,
+    scale: CGFloat
+) {
+    if alpha <= 0.005 { return }
+    let rEase = 1.0 - pow(1.0 - max(0, min(1, reveal)), 3.0)
+    let popScale = 0.95 + 0.05 * rEase
+
+    ctx.saveGState()
+    ctx.setAlpha(alpha)
+    ctx.translateBy(x: rect.midX, y: rect.midY)
+    ctx.scaleBy(x: popScale, y: popScale)
+    ctx.translateBy(x: -rect.midX, y: -rect.midY)
+
+    // Crimson-gold stage halo behind the map showcase
+    drawRadialGlow(ctx: ctx, center: CGPoint(x: rect.midX, y: rect.midY), radius: max(rect.width, rect.height) * 0.72, color: AMColors.crimsonLit, maxAlpha: 0.30)
+    drawRadialGlow(ctx: ctx, center: CGPoint(x: rect.midX, y: rect.midY), radius: max(rect.width, rect.height) * 0.50, color: AMColors.auroraWarm, maxAlpha: 0.14)
+
+    // Outer velvet mat
+    let outerMat = rect.insetBy(dx: -10 * scale, dy: -10 * scale)
+    let matPath = CGPath(roundedRect: outerMat, cornerWidth: 14 * scale, cornerHeight: 14 * scale, transform: nil)
+    ctx.addPath(matPath)
+    ctx.setFillColor(AMColors.withAlpha(AMColors.obsidian, 0.94))
+    ctx.fillPath()
+    ctx.addPath(matPath)
+    ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.92))
+    ctx.setLineWidth(2.2 * scale)
+    ctx.strokePath()
+
+    // Inner map image (trim left 11.5% so top-left '<' icon is cleanly removed!)
+    let innerRR = CGPath(roundedRect: rect, cornerWidth: 9 * scale, cornerHeight: 9 * scale, transform: nil)
+    ctx.saveGState()
+    ctx.addPath(innerRR)
+    ctx.clip()
+    let cropX = CGFloat(map.width) * 0.115
+    let cropRect = CGRect(x: cropX, y: 0, width: CGFloat(map.width) - cropX, height: CGFloat(map.height))
+    let mapImg = map.cropping(to: cropRect) ?? map
+    let iw = CGFloat(mapImg.width)
+    let ih = CGFloat(mapImg.height)
+    let s = max(rect.width / max(1, iw), rect.height / max(1, ih)) * (1.02 + 0.02 * CGFloat(sin(timeSec * 0.45)))
+    let dw = iw * s
+    let dh = ih * s
+    ctx.interpolationQuality = .high
+    ctx.draw(mapImg, in: CGRect(x: rect.midX - dw / 2, y: rect.midY - dh / 2, width: dw, height: dh))
+
+    // Subtle gothic vignette + traveling champagne-gold light sheen across the map
+    drawLinearGradient(
+        ctx: ctx,
+        rect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 34 * scale),
+        colors: [AMColors.withAlpha(AMColors.voidBg, 0.55), AMColors.withAlpha(AMColors.voidBg, 0.0)],
+        start: CGPoint(x: rect.midX, y: rect.minY),
+        end: CGPoint(x: rect.midX, y: rect.minY + 34 * scale)
+    )
+    if reveal > 0.05 && reveal < 0.98 {
+        let sx = rect.minX + (rect.width + 260 * scale) * reveal - 130 * scale
+        let sheen = CGRect(x: sx - 90 * scale, y: rect.minY, width: 180 * scale, height: rect.height)
+        drawLinearGradient(
+            ctx: ctx,
+            rect: sheen,
+            colors: [AMColors.withAlpha(AMColors.auroraWarm, 0.0), AMColors.withAlpha(AMColors.auroraWarm, 0.24), AMColors.withAlpha(AMColors.auroraWarm, 0.0)],
+            start: CGPoint(x: sheen.minX, y: sheen.minY),
+            end: CGPoint(x: sheen.maxX, y: sheen.maxY)
+        )
+    }
+    ctx.restoreGState()
+
+    // Inner antique-gold frame line + 4 Ave Mujica corner crimson-gold diamond jewels
+    ctx.addPath(innerRR)
+    ctx.setStrokeColor(AMColors.withAlpha(AMColors.gold, 0.65))
+    ctx.setLineWidth(1.1 * scale)
+    ctx.strokePath()
+
+    let corners: [CGPoint] = [
+        CGPoint(x: outerMat.minX + 10 * scale, y: outerMat.maxY - 10 * scale),
+        CGPoint(x: outerMat.maxX - 10 * scale, y: outerMat.maxY - 10 * scale),
+        CGPoint(x: outerMat.minX + 10 * scale, y: outerMat.minY + 10 * scale),
+        CGPoint(x: outerMat.maxX - 10 * scale, y: outerMat.minY + 10 * scale)
+    ]
+    for pt in corners {
+        let dr = 6.5 * scale
+        ctx.setFillColor(AMColors.crimsonLit)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: pt.x, y: pt.y + dr))
+        ctx.addLine(to: CGPoint(x: pt.x + dr, y: pt.y))
+        ctx.addLine(to: CGPoint(x: pt.x, y: pt.y - dr))
+        ctx.addLine(to: CGPoint(x: pt.x - dr, y: pt.y))
+        ctx.closePath()
+        ctx.fillPath()
+        ctx.setFillColor(AMColors.goldBright)
+        ctx.fillEllipse(in: CGRect(x: pt.x - 2.3 * scale, y: pt.y - 2.3 * scale, width: 4.6 * scale, height: 4.6 * scale))
+    }
+
+    // Top-center floating baroque caption ribbon
+    let tagW = min(rect.width * 0.64, 340 * scale)
+    let tagH = 26 * scale
+    let tagRect = CGRect(x: rect.midX - tagW / 2, y: outerMat.maxY - tagH * 0.5, width: tagW, height: tagH)
+    let tagPath = CGPath(roundedRect: tagRect, cornerWidth: tagH * 0.5, cornerHeight: tagH * 0.5, transform: nil)
+    ctx.addPath(tagPath)
+    ctx.setFillColor(AMColors.velvetDeep)
+    ctx.fillPath()
+    ctx.addPath(tagPath)
+    ctx.setStrokeColor(AMColors.goldBright)
+    ctx.setLineWidth(1.2 * scale)
+    ctx.strokePath()
+    let tagFont = makeFont("STSongti-SC-Bold", size: 13.5 * scale)
+    drawCenteredSingleLine(ctx: ctx, text: "✦  2026 足迹星图 · FOOTPRINT  ✦", centerX: tagRect.midX, baselineY: tagRect.midY - 4.5 * scale, font: tagFont, color: AMColors.goldBright)
+
+    ctx.restoreGState()
+}
+
+func drawAveMujicaStampsRow(
+    ctx: CGContext,
+    stamps: [CGImage],
+    centerX: CGFloat,
+    centerY: CGFloat,
+    maxWidth: CGFloat,
+    stampHeight: CGFloat,
+    reveal: CGFloat,
+    timeSec: Double,
+    scale: CGFloat,
+    alpha: CGFloat
+) {
+    guard !stamps.isEmpty, alpha > 0.005 else { return }
+    let n = stamps.count
+    let aspect: CGFloat = 200.0 / 165.0
+    let gap = max(14.0 * scale, min(38.0 * scale, (maxWidth - CGFloat(n) * stampHeight * aspect) / CGFloat(max(1, n))))
+    let maxAllowedW = (maxWidth - gap * CGFloat(max(0, n - 1))) / CGFloat(n)
+    let sw = min(stampHeight * aspect, maxAllowedW)
+    let sh = sw / aspect
+    let totalW = CGFloat(n) * sw + gap * CGFloat(max(0, n - 1))
+    let startX = centerX - totalW / 2
+
+    for (i, img) in stamps.enumerated() {
+        let delay = CGFloat(i) * 0.09
+        let localR = max(0, min(1, (reveal - delay) / max(0.25, 1.0 - delay)))
+        if localR <= 0.005 { continue }
+        // Playful spring overshoot on pop-in + gentle rhythmic sway
+        let spring = localR < 0.7
+            ? (1.08 * (1.0 - pow(1.0 - localR / 0.7, 2.5)))
+            : (1.08 - 0.08 * ((localR - 0.7) / 0.3))
+        let cx = startX + CGFloat(i) * (sw + gap) + sw * 0.5
+        let bob = CGFloat(sin(timeSec * 3.2 + Double(i) * 1.15)) * 4.5 * scale
+        let tilt = CGFloat(sin(timeSec * 2.1 + Double(i) * 1.4)) * 0.065
+
+        ctx.saveGState()
+        ctx.setAlpha(alpha * min(1.0, localR * 1.6))
+        ctx.translateBy(x: cx, y: centerY + bob - (1.0 - localR) * 18 * scale)
+        ctx.rotate(by: tilt)
+        ctx.scaleBy(x: spring, y: spring)
+        ctx.setShadow(offset: CGSize(width: 0, height: -4 * scale), blur: 12 * scale, color: AMColors.withAlpha(AMColors.crimsonLit, 0.45))
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: -sw / 2, y: -sh / 2, width: sw, height: sh))
+        ctx.restoreGState()
+    }
+}
+
+func drawBackdropAtmosphere(
     ctx: CGContext,
     w: CGFloat,
     h: CGFloat,
-    title: String,
-    subtitle: String,
-    stats: String,
-    avatar: CGImage?,
+    bgImg: CGImage?,
+    bgAlpha: CGFloat,
     timeSec: Double,
-    curtainProgress: CGFloat,
-    alpha: CGFloat,
-    isOutro: Bool
+    scale: CGFloat
 ) {
-    let scale = min(w, h) / 1080.0
     let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
-
-    // 1. Solid abyssal obsidian base (extended linear gradient covers 100% of corners — ZERO top-right buffer flicker!)
     drawLinearGradient(
         ctx: ctx,
         rect: fullRect,
@@ -1681,89 +2291,312 @@ func drawCurtainCard(
         start: CGPoint(x: 0, y: 0),
         end: CGPoint(x: w, y: h)
     )
+    if let bg = bgImg, bgAlpha > 0.005 {
+        let iw = CGFloat(bg.width)
+        let ih = CGFloat(bg.height)
+        let s = max(w / max(1, iw), h / max(1, ih)) * 1.04
+        ctx.saveGState()
+        ctx.setAlpha(bgAlpha)
+        ctx.interpolationQuality = .high
+        ctx.draw(bg, in: CGRect(x: (w - iw * s) / 2, y: (h - ih * s) / 2, width: iw * s, height: ih * s))
+        ctx.restoreGState()
+    }
+    drawStageDownlights(ctx: ctx, w: w, h: h, timeSec: timeSec, energy: 0.42, beatFlash: 0.16)
+    drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.22, y: h * 0.78), radius: w * 0.56, color: AMColors.crimson, maxAlpha: 0.30)
+    drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.80, y: h * 0.24), radius: w * 0.52, color: AMColors.violet, maxAlpha: 0.26)
+    drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.50, y: h * 0.52), radius: w * 0.42, color: AMColors.auroraWarm, maxAlpha: 0.11)
 
-    drawStageDownlights(ctx: ctx, w: w, h: h, timeSec: timeSec, energy: 0.45, beatFlash: 0.2 * alpha)
-    drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.24, y: h * 0.78), radius: w * 0.55, color: AMColors.crimson, maxAlpha: 0.30 * alpha)
-    drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.78, y: h * 0.24), radius: w * 0.50, color: AMColors.violet, maxAlpha: 0.26 * alpha)
-    drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.50, y: h * 0.54), radius: w * 0.38, color: AMColors.auroraWarm, maxAlpha: 0.11 * alpha)
+    // Luxury Celestial Rose-Window Filigree Halos (ZERO clunky gears!)
+    let rot = CGFloat(timeSec * 0.10)
+    drawClockworkGear(ctx: ctx, center: CGPoint(x: w * 0.50, y: h * 0.50), radius: min(w, h) * 0.42, teeth: 0, rotation: rot, color: AMColors.gold, alpha: 0.18, scale: scale)
+    drawClockworkGear(ctx: ctx, center: CGPoint(x: w * 0.15, y: h * 0.18), radius: min(w, h) * 0.20, teeth: 0, rotation: -rot * 1.3, color: AMColors.crimsonLit, alpha: 0.16, scale: scale)
+    drawCrescentMoon(ctx: ctx, center: CGPoint(x: w * 0.86, y: h * 0.82), radius: 48 * scale, tilt: -0.35, alpha: 0.76, scale: scale)
+    drawRosePetalsAndStardust(ctx: ctx, w: w, h: h, timeSec: timeSec, energy: 0.42, alpha: 0.94)
+}
 
-    // 2. Rotating Destiny Clockwork Gears & Crescent Moon behind centerpiece
-    let gearRot = CGFloat(timeSec * 0.18)
-    drawClockworkGear(ctx: ctx, center: CGPoint(x: w * 0.50, y: h * 0.50), radius: min(w, h) * 0.39, teeth: 28, rotation: gearRot, color: AMColors.gold, alpha: 0.16 * alpha, scale: scale)
-    drawClockworkGear(ctx: ctx, center: CGPoint(x: w * 0.16, y: h * 0.20), radius: min(w, h) * 0.22, teeth: 18, rotation: -gearRot * 1.4, color: AMColors.crimsonLit, alpha: 0.18 * alpha, scale: scale)
-    drawClockworkGear(ctx: ctx, center: CGPoint(x: w * 0.85, y: h * 0.82), radius: min(w, h) * 0.20, teeth: 16, rotation: -gearRot * 1.6, color: AMColors.goldBright, alpha: 0.15 * alpha, scale: scale)
-    drawCrescentMoon(ctx: ctx, center: CGPoint(x: w * 0.82, y: h * 0.79), radius: 54 * scale, tilt: -0.35, alpha: 0.78 * alpha, scale: scale)
+// Two-Phase Opening:
+// Phase 1 (Frame 0, 100% bright, NO curtains!): Collector's Ave Mujica 2026 Video Cover Poster
+// Storybook Transition: Luminous champagne-gold veil dissolve
+// Phase 2: Opening Story Stage (Animated GIF + Mujica-Framed China Travel Footprint Map + Ave Mujica Cute Stamps)
+func drawOpeningSequence(
+    ctx: CGContext,
+    w: CGFloat,
+    h: CGFloat,
+    title: String,
+    subtitle: String,
+    avatar: CGImage?,
+    introGif: GIFAnimation?,
+    emblem: CGImage?,
+    coverBg: CGImage?,
+    footprintMap: CGImage?,
+    stamps: [CGImage],
+    timeSec: Double,
+    introEndSec: Double
+) {
+    let scale = min(w, h) / 1080.0
+    let isPortrait = h > w
+    let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
 
-    drawRosePetalsAndStardust(ctx: ctx, w: w, h: h, timeSec: timeSec, energy: 0.4, alpha: alpha)
+    // Phase timing inside [0 .. introEndSec]
+    let coverHoldEnd = min(1.30, introEndSec * 0.26)
+    let morphDur = min(0.85, introEndSec * 0.18)
+    let morphRaw = CGFloat(max(0.0, min(1.0, (timeSec - coverHoldEnd) / max(0.2, morphDur))))
+    let morphEase = morphRaw * morphRaw * (3.0 - 2.0 * morphRaw)
+
+    let coverAlpha = 1.0 - morphEase
+    let storyAlpha = morphEase
+    let storyElapsed = max(0.0, timeSec - coverHoldEnd)
+    let storyReveal = CGFloat(min(1.0, storyElapsed / 1.15))
+
+    // 1. Rich atmospheric backdrop (Frame 0 is 100% bright & crisp for video thumbnail!)
+    drawBackdropAtmosphere(ctx: ctx, w: w, h: h, bgImg: coverBg, bgAlpha: 0.22 * coverAlpha + 0.08 * storyAlpha, timeSec: timeSec, scale: scale)
+
+    // 2. PHASE 1: Ave Mujica 2026 Annual Summary Poster Cover (VIDEO THUMBNAIL)
+    if coverAlpha > 0.005 {
+        ctx.saveGState()
+        let coverZoom = 1.0 + 0.024 * CGFloat(min(1.0, timeSec / max(0.5, coverHoldEnd + morphDur))) + 0.04 * morphEase
+        ctx.translateBy(x: w * 0.5, y: h * 0.5)
+        ctx.scaleBy(x: coverZoom, y: coverZoom)
+        ctx.translateBy(x: -w * 0.5, y: -h * 0.5)
+        ctx.setAlpha(coverAlpha)
+
+        let cy = h * 0.49
+        // Official HD Ave Mujica Prima Aurora Crest at top
+        drawEmblemImage(ctx: ctx, image: emblem, center: CGPoint(x: w * 0.5, y: cy + (isPortrait ? 310 : 255) * scale), maxWidth: (isPortrait ? 460 : 440) * scale, maxHeight: 185 * scale, alpha: 0.98, scale: scale)
+
+        // Regal gilded "2026" Year Monogram Plaque
+        let yearFont = makeFont("TimesNewRomanPS-BoldMT", size: (isPortrait ? 108 : 116) * scale)
+        drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.5, y: cy + 95 * scale), radius: 260 * scale, color: AMColors.crimsonLit, maxAlpha: 0.34)
+        drawCenteredSingleLine(ctx: ctx, text: "2 0 2 6", centerX: w * 0.5, baselineY: cy + 62 * scale, font: yearFont, color: AMColors.goldBright)
+
+        // Decorative thin gold hairline rule with crimson diamond
+        let ruleY = cy + 32 * scale
+        let ruleHalf = min(w * 0.30, 260 * scale)
+        ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, 0.72))
+        ctx.setLineWidth(1.3 * scale)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: w * 0.5 - ruleHalf, y: ruleY))
+        ctx.addLine(to: CGPoint(x: w * 0.5 + ruleHalf, y: ruleY))
+        ctx.strokePath()
+        ctx.setFillColor(AMColors.crimsonLit)
+        let dr = 6.0 * scale
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: w * 0.5, y: ruleY + dr))
+        ctx.addLine(to: CGPoint(x: w * 0.5 + dr, y: ruleY))
+        ctx.addLine(to: CGPoint(x: w * 0.5, y: ruleY - dr))
+        ctx.addLine(to: CGPoint(x: w * 0.5 - dr, y: ruleY))
+        ctx.closePath()
+        ctx.fillPath()
+
+        let titleFont = makeFont("STSongti-SC-Black", size: (isPortrait ? 66 : 74) * scale)
+        let subFont = makeFont("STSongti-SC-Bold", size: (isPortrait ? 27 : 29) * scale)
+        let tagFont = makeFont("TimesNewRomanPS-BoldItalicMT", size: 20 * scale)
+
+        drawWrappedText(ctx: ctx, text: title, rect: CGRect(x: w * 0.08, y: cy - 110 * scale, width: w * 0.84, height: 120 * scale), font: titleFont, color: AMColors.ink, alignment: .center, lineSpacing: 10)
+        drawWrappedText(ctx: ctx, text: subtitle, rect: CGRect(x: w * 0.10, y: cy - 190 * scale, width: w * 0.80, height: 70 * scale), font: subFont, color: AMColors.goldBright, alignment: .center, lineSpacing: 6)
+        drawWrappedText(ctx: ctx, text: "──  ✦  PRIMA AURORA  ·  ANNUAL CHRONICLE  ✦  ──", rect: CGRect(x: w * 0.10, y: cy - 258 * scale, width: w * 0.80, height: 34 * scale), font: tagFont, color: AMColors.withAlpha(AMColors.muted, 0.90), alignment: .center)
+
+        ctx.restoreGState()
+    }
+
+    // 3. PHASE 2: Opening Story Stage (GIF + Mujica-Framed Footprint Map + Cute Ave Mujica Stamps!)
+    if storyAlpha > 0.005 {
+        ctx.saveGState()
+        ctx.setAlpha(storyAlpha)
+
+        if !isPortrait {
+            // 16:9 Landscape Editorial Layout
+            let gifW: CGFloat = 236.0 * scale
+            let gifH: CGFloat = 177.0 * scale
+            let headerMidY = h - 208.0 * scale
+            let gifRect = CGRect(x: w * 0.5 - 525 * scale, y: headerMidY - gifH / 2, width: gifW, height: gifH)
+
+            if let gif = introGif, let gifFrame = gif.frame(at: timeSec) {
+                let grr = CGPath(roundedRect: gifRect, cornerWidth: 14 * scale, cornerHeight: 14 * scale, transform: nil)
+                drawRadialGlow(ctx: ctx, center: CGPoint(x: gifRect.midX, y: gifRect.midY), radius: gifW * 0.80, color: AMColors.crimsonLit, maxAlpha: 0.32 * storyAlpha)
+                ctx.saveGState()
+                ctx.addPath(grr)
+                ctx.clip()
+                ctx.interpolationQuality = .high
+                ctx.draw(gifFrame, in: gifRect)
+                ctx.restoreGState()
+                ctx.addPath(grr)
+                ctx.setStrokeColor(AMColors.goldBright)
+                ctx.setLineWidth(2.1 * scale)
+                ctx.strokePath()
+            } else if let av = avatar {
+                let avRect = CGRect(x: gifRect.midX - 64 * scale, y: gifRect.midY - 64 * scale, width: 128 * scale, height: 128 * scale)
+                ctx.saveGState()
+                ctx.beginPath()
+                ctx.addEllipse(in: avRect)
+                ctx.clip()
+                ctx.draw(av, in: avRect)
+                ctx.restoreGState()
+            }
+
+            let textX = gifRect.maxX + 34 * scale
+            let textW = (w * 0.5 + 525 * scale) - textX
+            let motifFont = makeFont("TimesNewRomanPS-BoldItalicMT", size: 18 * scale)
+            let titleFont = makeFont("STSongti-SC-Black", size: 56 * scale)
+            let subFont = makeFont("STSongti-SC-Bold", size: 23.5 * scale)
+
+            drawWrappedText(ctx: ctx, text: "──  ✦  SECRET MASQUERADE  ·  2026  ✦  ──", rect: CGRect(x: textX, y: headerMidY + 52 * scale, width: textW, height: 28 * scale), font: motifFont, color: AMColors.goldBright, alignment: .left)
+            drawWrappedText(ctx: ctx, text: title, rect: CGRect(x: textX, y: headerMidY - 26 * scale, width: textW, height: 74 * scale), font: titleFont, color: AMColors.ink, alignment: .left)
+            drawWrappedText(ctx: ctx, text: subtitle, rect: CGRect(x: textX, y: headerMidY - 82 * scale, width: textW, height: 50 * scale), font: subFont, color: AMColors.withAlpha(AMColors.goldBright, 0.92), alignment: .left)
+
+            // Centerpiece: Mujica-Framed China Travel Footprint Map
+            if let mapImg = footprintMap {
+                let mapW: CGFloat = 1040 * scale
+                let mapH: CGFloat = 486 * scale
+                let mapRect = CGRect(x: (w - mapW) / 2, y: 232 * scale, width: mapW, height: mapH)
+                drawMujicaFramedMap(ctx: ctx, map: mapImg, rect: mapRect, alpha: storyAlpha, reveal: storyReveal, timeSec: timeSec, scale: scale)
+            }
+
+            // Bottom Cute Ave Mujica Stamps Row
+            drawAveMujicaStampsRow(
+                ctx: ctx,
+                stamps: stamps,
+                centerX: w * 0.5,
+                centerY: 138 * scale,
+                maxWidth: 960 * scale,
+                stampHeight: 112 * scale,
+                reveal: storyReveal,
+                timeSec: timeSec,
+                scale: scale,
+                alpha: storyAlpha
+            )
+        } else {
+            // 9:16 Portrait Editorial Layout
+            let gifW: CGFloat = 270.0 * scale
+            let gifH: CGFloat = 202.0 * scale
+            let gifRect = CGRect(x: (w - gifW) / 2, y: h - 410 * scale, width: gifW, height: gifH)
+
+            if let gif = introGif, let gifFrame = gif.frame(at: timeSec) {
+                let grr = CGPath(roundedRect: gifRect, cornerWidth: 16 * scale, cornerHeight: 16 * scale, transform: nil)
+                drawRadialGlow(ctx: ctx, center: CGPoint(x: gifRect.midX, y: gifRect.midY), radius: gifW * 0.80, color: AMColors.crimsonLit, maxAlpha: 0.34 * storyAlpha)
+                ctx.saveGState()
+                ctx.addPath(grr)
+                ctx.clip()
+                ctx.interpolationQuality = .high
+                ctx.draw(gifFrame, in: gifRect)
+                ctx.restoreGState()
+                ctx.addPath(grr)
+                ctx.setStrokeColor(AMColors.goldBright)
+                ctx.setLineWidth(2.2 * scale)
+                ctx.strokePath()
+            }
+
+            let motifFont = makeFont("TimesNewRomanPS-BoldItalicMT", size: 20 * scale)
+            let titleFont = makeFont("STSongti-SC-Black", size: 62 * scale)
+            let subFont = makeFont("STSongti-SC-Bold", size: 26 * scale)
+            drawWrappedText(ctx: ctx, text: "──  ✦  SECRET MASQUERADE  ✦  ──", rect: CGRect(x: w * 0.08, y: gifRect.minY - 56 * scale, width: w * 0.84, height: 34 * scale), font: motifFont, color: AMColors.goldBright, alignment: .center)
+            drawWrappedText(ctx: ctx, text: title, rect: CGRect(x: w * 0.06, y: gifRect.minY - 178 * scale, width: w * 0.88, height: 112 * scale), font: titleFont, color: AMColors.ink, alignment: .center)
+            drawWrappedText(ctx: ctx, text: subtitle, rect: CGRect(x: w * 0.08, y: gifRect.minY - 256 * scale, width: w * 0.84, height: 70 * scale), font: subFont, color: AMColors.goldBright, alignment: .center)
+
+            if let mapImg = footprintMap {
+                let mapW: CGFloat = 880 * scale
+                let mapH: CGFloat = 460 * scale
+                let mapRect = CGRect(x: (w - mapW) / 2, y: 650 * scale, width: mapW, height: mapH)
+                drawMujicaFramedMap(ctx: ctx, map: mapImg, rect: mapRect, alpha: storyAlpha, reveal: storyReveal, timeSec: timeSec, scale: scale)
+            }
+
+            drawAveMujicaStampsRow(
+                ctx: ctx,
+                stamps: stamps,
+                centerX: w * 0.5,
+                centerY: 455 * scale,
+                maxWidth: 880 * scale,
+                stampHeight: 126 * scale,
+                reveal: storyReveal,
+                timeSec: timeSec,
+                scale: scale,
+                alpha: storyAlpha
+            )
+        }
+        ctx.restoreGState()
+    }
+
+    // Storybook luminous champagne-gold light-veil during Cover->Story morph & Story->Day1 handoff
+    if morphRaw > 0.01 && morphRaw < 0.99 {
+        let peak = sin(morphRaw * CGFloat.pi)
+        let sweepX = (w + 360 * scale) * morphRaw - 180 * scale
+        let veilRect = CGRect(x: sweepX - 240 * scale, y: 0, width: 480 * scale, height: h)
+        drawLinearGradient(
+            ctx: ctx,
+            rect: veilRect,
+            colors: [AMColors.withAlpha(AMColors.auroraWarm, 0.0), AMColors.withAlpha(AMColors.auroraWarm, 0.28 * peak), AMColors.withAlpha(AMColors.crimsonLit, 0.16 * peak), AMColors.withAlpha(AMColors.auroraWarm, 0.0)],
+            start: CGPoint(x: veilRect.minX, y: 0),
+            end: CGPoint(x: veilRect.maxX, y: h)
+        )
+    }
 
     let margin = 34.0 * scale
-    drawMasqueradeFrame(ctx: ctx, rect: CGRect(x: margin, y: margin, width: w - margin * 2, height: h - margin * 2), scale: scale, alpha: 0.90 * alpha, showInscription: true)
+    drawMasqueradeFrame(ctx: ctx, rect: CGRect(x: margin, y: margin, width: w - margin * 2, height: h - margin * 2), scale: scale, alpha: 0.92, showInscription: true)
 
-    // 3. Masquerade Emblem / Avatar Medallion
-    var centerY = h * 0.52
-    if !isOutro, let av = avatar {
-        let avSize = 114.0 * scale
-        let avRect = CGRect(x: (w - avSize) / 2, y: h * 0.68, width: avSize, height: avSize)
-        ctx.saveGState()
-        ctx.setAlpha(alpha)
-        ctx.beginPath()
-        ctx.addEllipse(in: avRect)
-        ctx.clip()
-        ctx.draw(av, in: avRect)
-        ctx.restoreGState()
-        ctx.saveGState()
-        ctx.setStrokeColor(AMColors.withAlpha(AMColors.goldBright, alpha))
-        ctx.setLineWidth(2.5 * scale)
-        ctx.strokeEllipse(in: avRect.insetBy(dx: -3 * scale, dy: -3 * scale))
-        ctx.restoreGState()
-        centerY = h * 0.48
-    } else {
-        drawMasqueradeMaskEmblem(ctx: ctx, center: CGPoint(x: w * 0.5, y: centerY + 158 * scale), width: 138 * scale, alpha: 0.82 * alpha, scale: scale)
+    // Soft golden storybook bloom in the final 0.42s before Day 1 (smooth handoff, ZERO black flash!)
+    let exitRem = introEndSec - timeSec
+    if exitRem < 0.42 {
+        let ep = CGFloat(max(0.0, min(1.0, (0.42 - exitRem) / 0.42)))
+        let ease = ep * ep * (3.0 - 2.0 * ep)
+        ctx.setFillColor(AMColors.withAlpha(AMColors.voidBg, ease * 0.65))
+        ctx.fill(fullRect)
+        drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.5, y: h * 0.5), radius: max(w, h) * 0.65, color: AMColors.auroraWarm, maxAlpha: ease * 0.22)
     }
+}
+
+// Silent Lingering Ending Card (revealed AFTER velvet curtains close & part open, stays 100% visible to the final frame!)
+func drawEndingCard(
+    ctx: CGContext,
+    w: CGFloat,
+    h: CGFloat,
+    title: String,
+    subtitle: String,
+    stats: String,
+    emblem: CGImage?,
+    outroBg: CGImage?,
+    stamps: [CGImage],
+    timeSec: Double,
+    revealProgress: CGFloat
+) {
+    let scale = min(w, h) / 1080.0
+    let isPortrait = h > w
+    let r = max(0.0, min(1.0, revealProgress))
+    let ease = 1.0 - pow(1.0 - r, 3.0)
+
+    drawBackdropAtmosphere(ctx: ctx, w: w, h: h, bgImg: outroBg, bgAlpha: 0.18, timeSec: timeSec, scale: scale)
+
+    let margin = 34.0 * scale
+    drawMasqueradeFrame(ctx: ctx, rect: CGRect(x: margin, y: margin, width: w - margin * 2, height: h - margin * 2), scale: scale, alpha: 0.92, showInscription: true)
+
+    let centerY = h * (isPortrait ? 0.50 : 0.49)
+    let liftY = (1.0 - ease) * (-14.0 * scale)
+
+    // Progressive storybook reveal: Logo -> Latin motif -> Title -> Subtitle -> Footer -> Cute Stamps
+    drawEmblemImage(ctx: ctx, image: emblem, center: CGPoint(x: w * 0.5, y: centerY + (isPortrait ? 295 : 265) * scale + liftY * 0.5), maxWidth: (isPortrait ? 450 : 440) * scale, maxHeight: 184 * scale, alpha: min(1.0, 0.45 + 0.55 * ease), scale: scale)
 
     let motifFont = makeFont("TimesNewRomanPS-BoldItalicMT", size: 20 * scale)
-    let latinLine = isOutro ? "──  ✦  FINIS  ·  PRIMA AURORA  ✦  ──" : "──  ✦  SECRET MASQUERADE  ✦  ──"
-    drawWrappedText(ctx: ctx, text: latinLine, rect: CGRect(x: w * 0.1, y: centerY + 100 * scale, width: w * 0.8, height: 36 * scale), font: motifFont, color: AMColors.withAlpha(AMColors.goldBright, alpha), alignment: .center)
+    let titleFont = makeFont("STSongti-SC-Black", size: (isPortrait ? 66 : 72) * scale)
+    let subFont = makeFont("STSongti-SC-Bold", size: (isPortrait ? 27 : 29) * scale)
+    let statFont = makeFont("STSongti-SC-Bold", size: 24 * scale)
 
-    let titleFont = makeFont("STSongti-SC-Black", size: 70 * scale)
-    let subFont = makeFont("STSongti-SC-Bold", size: 28 * scale)
-    let statFont = makeFont("STSongti-SC-Bold", size: 23.5 * scale)
+    drawWrappedText(ctx: ctx, text: "──  ✦  FINIS  ·  PRIMA AURORA  ✦  ──", rect: CGRect(x: w * 0.1, y: centerY + 122 * scale + liftY, width: w * 0.8, height: 36 * scale), font: motifFont, color: AMColors.withAlpha(AMColors.goldBright, min(1.0, 0.35 + 0.65 * ease)), alignment: .center)
+    drawWrappedText(ctx: ctx, text: title, rect: CGRect(x: w * 0.08, y: centerY - 2 * scale + liftY, width: w * 0.84, height: 118 * scale), font: titleFont, color: AMColors.withAlpha(AMColors.ink, min(1.0, 0.30 + 0.70 * ease)), alignment: .center, lineSpacing: 10)
+    drawWrappedText(ctx: ctx, text: subtitle, rect: CGRect(x: w * 0.10, y: centerY - 88 * scale + liftY * 0.8, width: w * 0.80, height: 70 * scale), font: subFont, color: AMColors.withAlpha(AMColors.goldBright, min(1.0, 0.25 + 0.75 * ease)), alignment: .center, lineSpacing: 6)
+    drawWrappedText(ctx: ctx, text: stats, rect: CGRect(x: w * 0.10, y: centerY - 166 * scale + liftY * 0.6, width: w * 0.80, height: 64 * scale), font: statFont, color: AMColors.withAlpha(AMColors.ink, 0.86 * min(1.0, 0.20 + 0.80 * ease)), alignment: .center, lineSpacing: 6)
 
-    drawWrappedText(ctx: ctx, text: title, rect: CGRect(x: w * 0.08, y: centerY - 22 * scale, width: w * 0.84, height: 120 * scale), font: titleFont, color: AMColors.withAlpha(AMColors.ink, alpha), alignment: .center, lineSpacing: 10)
-    drawWrappedText(ctx: ctx, text: subtitle, rect: CGRect(x: w * 0.10, y: centerY - 106 * scale, width: w * 0.80, height: 70 * scale), font: subFont, color: AMColors.withAlpha(AMColors.goldBright, alpha), alignment: .center, lineSpacing: 6)
-    drawWrappedText(ctx: ctx, text: stats, rect: CGRect(x: w * 0.08, y: centerY - 226 * scale, width: w * 0.84, height: 115 * scale), font: statFont, color: AMColors.withAlpha(AMColors.ink, 0.82 * alpha), alignment: .center, lineSpacing: 8)
-
-    // 4. Theatrical Crimson Velvet Drapes parting at intro start / closing at outro end
-    let drapeOpen: CGFloat
-    if !isOutro {
-        let p = min(1.0, max(0.0, curtainProgress / 0.28))
-        drapeOpen = 1.0 - pow(1.0 - p, 3.0)
-    } else {
-        let p = min(1.0, max(0.0, (curtainProgress - 0.72) / 0.28))
-        drapeOpen = 1.0 - (p * p * (3.0 - 2.0 * p))
-    }
-    if drapeOpen < 0.995 {
-        let panelW = (w * 0.54) * (1.0 - drapeOpen)
-        let leftDrape = CGRect(x: 0, y: 0, width: panelW, height: h)
-        let rightDrape = CGRect(x: w - panelW, y: 0, width: panelW, height: h)
-        drawLinearGradient(ctx: ctx, rect: leftDrape, colors: [AMColors.voidBg, AMColors.velvetDeep, AMColors.crimson], start: CGPoint(x: 0, y: h * 0.5), end: CGPoint(x: panelW, y: h * 0.5))
-        drawLinearGradient(ctx: ctx, rect: rightDrape, colors: [AMColors.crimson, AMColors.velvetDeep, AMColors.voidBg], start: CGPoint(x: w - panelW, y: h * 0.5), end: CGPoint(x: w, y: h * 0.5))
-        // Gold tassel trim along curtain edges
-        ctx.setStrokeColor(AMColors.goldBright)
-        ctx.setLineWidth(2.2 * scale)
-        ctx.beginPath()
-        ctx.move(to: CGPoint(x: panelW, y: 0))
-        ctx.addLine(to: CGPoint(x: panelW, y: h))
-        ctx.move(to: CGPoint(x: w - panelW, y: 0))
-        ctx.addLine(to: CGPoint(x: w - panelW, y: h))
-        ctx.strokePath()
-    }
-
-    // Smooth global black fade at very first / very last frames (guaranteed 100% full-screen coverage)
-    if alpha < 0.999 {
-        ctx.setFillColor(AMColors.withAlpha(AMColors.voidBg, 1.0 - alpha))
-        ctx.fill(fullRect)
-    }
+    // Adorable Ave Mujica chibi stamps bowing at the bottom of the silent lingering ending card!
+    drawAveMujicaStampsRow(
+        ctx: ctx,
+        stamps: stamps,
+        centerX: w * 0.5,
+        centerY: isPortrait ? (centerY - 310 * scale) : 162 * scale,
+        maxWidth: (isPortrait ? 860 : 900) * scale,
+        stampHeight: (isPortrait ? 126 : 114) * scale,
+        reveal: r,
+        timeSec: timeSec,
+        scale: scale,
+        alpha: 0.96
+    )
 }
 
 // MARK: - Persistent Theater Slide Frame (Zero-Lag Beat Cut + Full-Completeness Justified Gallery!)
@@ -1824,11 +2657,12 @@ func drawMasqueradeSlideFrame(
     continuousCursor: CGFloat,
     timeSec: Double,
     edgeCurtainFade: CGFloat,
-    beatFlash: CGFloat
+    beatFlash: CGFloat,
+    lyric: StageLyric?,
+    layout M: LayoutMetrics
 ) {
     let slide = allSlides[currentIndex]
     let scale = min(w, h) / 1080.0
-    let M = computeLayoutMetrics(w: w, h: h)
     let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
 
     // Razor-sharp beat-locked impact settle (0 -> 1 over 0.15s; 100% photo visibility on Frame 0 so ZERO lag!)
@@ -1865,6 +2699,8 @@ func drawMasqueradeSlideFrame(
     drawStageDownlights(ctx: ctx, w: w, h: h, timeSec: timeSec, energy: eBoost, beatFlash: beatFlash)
     drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.14, y: h * 0.88), radius: w * 0.55, color: AMColors.crimson, maxAlpha: 0.15 + 0.14 * eBoost + 0.24 * beatFlash)
     drawRadialGlow(ctx: ctx, center: CGPoint(x: w * 0.86, y: h * 0.20), radius: w * 0.50, color: AMColors.violet, maxAlpha: 0.14 + 0.12 * eBoost)
+
+    lyric?.drawBackdrop(in: ctx, rect: M.projectionRect, time: timeSec)
 
     // Rotating Ave Mujica Clockwork Gears & Crescent Moon in the stage background!
     let gearSpeed = 0.16 + Double(eBoost) * 0.22
@@ -1930,10 +2766,9 @@ func drawMasqueradeSlideFrame(
         ctx.fill(CGRect(x: panelRect.minX, y: panelRect.minY + 18 * scale, width: 4.0 * scale, height: panelRect.height - 36 * scale))
     }
 
-    // 3. Instant Frame-0 Beat-Locked Photo Stage + Gentle 1.4% Breathing Motion (maximizes image completeness!)
-    let punchAmp: CGFloat = (slide.is_drop == true) ? 0.028 : (slide.energy >= 0.24 ? 0.017 : 0.010)
+    let punchAmp: CGFloat = (slide.is_drop == true) ? 0.032 : (slide.energy >= 0.24 ? 0.021 : 0.013)
     let impactScale = 1.0 + punchAmp * (1.0 - settleEase)
-    let zoom = 1.0 + 0.014 * slideProg
+    let zoom = 1.0 + (imgs.count <= 2 ? 0.028 : 0.022) * slideProg
 
     drawStagePhotosOnly(
         ctx: ctx,
@@ -2002,7 +2837,7 @@ func drawMasqueradeSlideFrame(
     drawRosePetalsAndStardust(ctx: ctx, w: w, h: h, timeSec: timeSec, energy: eBoost, alpha: 0.92)
     drawMasqueradeFrame(ctx: ctx, rect: M.outerFrame, scale: scale, alpha: 0.94, showInscription: true)
 
-    // 7. Always-Solid Continuous Scrolling Date Timeline Rail
+    // 7. Always-Solid Continuous Scrolling Date Timeline Rail & Foreground Karaoke Lyric (under edgeCurtainFade!)
     drawContinuousTimelineRail(
         ctx: ctx,
         rect: M.timelineRect,
@@ -2012,6 +2847,7 @@ func drawMasqueradeSlideFrame(
         beatFlash: beatFlash,
         scale: scale
     )
+    lyric?.draw(in: ctx, rect: M.lyricRect, time: timeSec, opacity: 1.0)
 
     // Smooth fade only on the very first slide's entrance from intro curtain & very last slide's exit to outro curtain!
     if edgeCurtainFade < 0.999 {
@@ -2020,7 +2856,7 @@ func drawMasqueradeSlideFrame(
     }
 }
 
-func mixAudio(videoUrl: URL, audioUrl: URL, finalUrl: URL) -> Bool {
+func mixAudio(videoUrl: URL, audioUrl: URL, finalUrl: URL, offsetSec: Double = 0.0, maxDurationSec: Double? = nil) -> Bool {
     let comp = AVMutableComposition()
     let vAsset = AVURLAsset(url: videoUrl)
     let aAsset = AVURLAsset(url: audioUrl)
@@ -2034,15 +2870,26 @@ func mixAudio(videoUrl: URL, audioUrl: URL, finalUrl: URL) -> Bool {
 
     let vDur = vAsset.duration
     let aDur = aAsset.duration
+    // Align song end strictly to the end of the last day (bgm_end), leaving the ending curtain & credits 100% silent!
+    let targetAudioDur: CMTime
+    if let maxD = maxDurationSec, maxD > 0.2 {
+        targetAudioDur = CMTimeMinimum(vDur, CMTimeMakeWithSeconds(maxD, preferredTimescale: 600))
+    } else {
+        targetAudioDur = vDur
+    }
+
     do {
         try compV.insertTimeRange(CMTimeRange(start: .zero, duration: vDur), of: vTrack, at: .zero)
         var cursor = CMTime.zero
-        while cursor < vDur {
-            let remaining = CMTimeSubtract(vDur, cursor)
-            let segDur = CMTimeMinimum(aDur, remaining)
+        var startInAudio = offsetSec > 0.01 ? CMTimeMakeWithSeconds(min(offsetSec, max(0, aDur.seconds - 1.0)), preferredTimescale: 600) : CMTime.zero
+        while cursor < targetAudioDur {
+            let remaining = CMTimeSubtract(targetAudioDur, cursor)
+            let avail = CMTimeSubtract(aDur, startInAudio)
+            let segDur = CMTimeMinimum(avail, remaining)
             if segDur.seconds <= 0.05 { break }
-            try compA.insertTimeRange(CMTimeRange(start: .zero, duration: segDur), of: aTrack, at: cursor)
+            try compA.insertTimeRange(CMTimeRange(start: startInAudio, duration: segDur), of: aTrack, at: cursor)
             cursor = CMTimeAdd(cursor, segDur)
+            startInAudio = CMTime.zero
         }
     } catch {
         return false
@@ -2050,8 +2897,13 @@ func mixAudio(videoUrl: URL, audioUrl: URL, finalUrl: URL) -> Bool {
 
     let audioMix = AVMutableAudioMix()
     let params = AVMutableAudioMixInputParameters(track: compA)
-    let fadeStart = CMTimeMakeWithSeconds(max(0, vDur.seconds - 2.5), preferredTimescale: 600)
-    params.setVolumeRamp(fromStartVolume: 0.90, toEndVolume: 0.0, timeRange: CMTimeRange(start: fadeStart, end: vDur))
+    if offsetSec > 0.01 {
+        let fadeInEnd = CMTimeMakeWithSeconds(min(0.45, targetAudioDur.seconds * 0.15), preferredTimescale: 600)
+        params.setVolumeRamp(fromStartVolume: 0.0, toEndVolume: 0.90, timeRange: CMTimeRange(start: .zero, end: fadeInEnd))
+    }
+    let fadeOutDur = offsetSec > 0.01 ? min(1.0, targetAudioDur.seconds * 0.15) : 0.65
+    let fadeStart = CMTimeMakeWithSeconds(max(0, targetAudioDur.seconds - fadeOutDur), preferredTimescale: 600)
+    params.setVolumeRamp(fromStartVolume: 0.90, toEndVolume: 0.0, timeRange: CMTimeRange(start: fadeStart, end: targetAudioDur))
     audioMix.inputParameters = [params]
 
     try? FileManager.default.removeItem(at: finalUrl)
@@ -2095,12 +2947,13 @@ guard let writer = try? AVAssetWriter(outputURL: rawVideoUrl, fileType: .mp4) el
     exit(2)
 }
 
+let targetBitRate = FPS >= 50 ? 15_000_000 : 9_500_000
 let videoSettings: [String: Any] = [
     AVVideoCodecKey: AVVideoCodecType.h264,
     AVVideoWidthKey: W,
     AVVideoHeightKey: H,
     AVVideoCompressionPropertiesKey: [
-        AVVideoAverageBitRateKey: 9_500_000,
+        AVVideoAverageBitRateKey: targetBitRate,
         AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
     ]
 ]
@@ -2117,10 +2970,21 @@ writer.add(writerInput)
 writer.startWriting()
 writer.startSession(atSourceTime: .zero)
 
+let globalScale = min(CGFloat(W), CGFloat(H)) / 1080.0
+let lyrics = (hasBGM ? cfg.lyrics ?? [] : []).map { StageLyric($0, width: CGFloat(W), scale: globalScale) }
+let layoutM = computeLayoutMetrics(w: CGFloat(W), h: CGFloat(H), hasLyrics: !lyrics.isEmpty)
+var lyricIndex = 0
 var frameIdx: Int64 = 0
-let avatarImg = cfg.avatar_path != nil ? loadCGImage(path: cfg.avatar_path!, maxPx: 256) : nil
+let avatarImg = (cfg.avatar_path?.isEmpty == false) ? loadCGImage(path: cfg.avatar_path!, maxPx: 256) : nil
+let introGifAnim = GIFAnimation.load(path: cfg.intro_gif_path)
+let emblemImg = (cfg.emblem_path?.isEmpty == false) ? loadCGImage(path: cfg.emblem_path!, maxPx: 1200) : nil
+let coverBgImg = (cfg.cover_bg_path?.isEmpty == false) ? loadCGImage(path: cfg.cover_bg_path!, maxPx: 1920) : nil
+let outroBgImg = (cfg.outro_bg_path?.isEmpty == false) ? loadCGImage(path: cfg.outro_bg_path!, maxPx: 1920) : nil
+let footprintMapImg = (cfg.footprint_map_path?.isEmpty == false) ? loadCGImage(path: cfg.footprint_map_path!, maxPx: 2200) : nil
+let introStampImgs = (cfg.intro_stamps ?? []).compactMap { loadCGImage(path: $0, maxPx: 300) }
+let outroStampImgs = (cfg.outro_stamps ?? []).compactMap { loadCGImage(path: $0, maxPx: 300) }
 
-func appendFrame(_ drawBlock: (CGContext) -> Void) {
+func appendFrame(_ drawBlock: (CGContext, StageLyric?) -> Void) {
     while !writerInput.isReadyForMoreMediaData {
         Thread.sleep(forTimeInterval: 0.003)
     }
@@ -2136,7 +3000,10 @@ func appendFrame(_ drawBlock: (CGContext) -> Void) {
             // Explicitly clear recycled CVPixelBuffer with opaque voidBg to eliminate ANY corner buffer-pool ghosting!
             ctx.setFillColor(AMColors.voidBg)
             ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(W), height: CGFloat(H)))
-            drawBlock(ctx)
+            let time = Double(frameIdx) / Double(FPS)
+            while lyricIndex < lyrics.count && lyrics[lyricIndex].cue.end <= time { lyricIndex += 1 }
+            let lyric = lyricIndex < lyrics.count && lyrics[lyricIndex].cue.start <= time ? lyrics[lyricIndex] : nil
+            drawBlock(ctx, lyric)
         }
     }
     CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
@@ -2145,29 +3012,26 @@ func appendFrame(_ drawBlock: (CGContext) -> Void) {
     frameIdx += 1
 }
 
-// 1. Opening Masquerade Curtain (0 .. intro_end)
+// 1. Opening Video Cover (Frame 0 bright, NO black curtains!) -> Storybook Opening (GIF + Mujica-Framed Map + Cute Stamps)
 let introEndFrame = max(1, Int(round(cfg.intro_end * Double(FPS))))
-let introFade = max(1, Int(0.55 * Double(FPS)))
-for f in 0..<introEndFrame {
+for _ in 0..<introEndFrame {
     autoreleasepool {
-        let aIn = min(1.0, CGFloat(f) / CGFloat(introFade))
-        let aOut = min(1.0, CGFloat(introEndFrame - 1 - f) / CGFloat(introFade))
-        let alpha = min(aIn, aOut)
-        let cProg = CGFloat(f) / CGFloat(max(1, introEndFrame - 1))
         let tSec = Double(frameIdx) / Double(FPS)
-        appendFrame { ctx in
-            drawCurtainCard(
+        appendFrame { ctx, _ in
+            drawOpeningSequence(
                 ctx: ctx,
                 w: CGFloat(W),
                 h: CGFloat(H),
                 title: cfg.title,
                 subtitle: cfg.subtitle,
-                stats: cfg.stats_line,
                 avatar: avatarImg,
+                introGif: introGifAnim,
+                emblem: emblemImg,
+                coverBg: coverBgImg,
+                footprintMap: footprintMapImg,
+                stamps: introStampImgs,
                 timeSec: tSec,
-                curtainProgress: cProg,
-                alpha: alpha,
-                isOutro: false
+                introEndSec: cfg.intro_end
             )
         }
     }
@@ -2177,8 +3041,7 @@ fflush(stdout)
 
 // 2. Beat-Locked Zero-Lag Slides with Continuous Scrolling Date Timeline & Exact-Aspect Justified Packing
 let totalSlides = cfg.slides.count
-let layoutM = computeLayoutMetrics(w: CGFloat(W), h: CGFloat(H))
-let globalScale = min(CGFloat(W), CGFloat(H)) / 1080.0
+var lastDaySnapshot: CGImage? = nil
 
 for (idx, slide) in cfg.slides.enumerated() {
     autoreleasepool {
@@ -2188,23 +3051,21 @@ for (idx, slide) in cfg.slides.enumerated() {
         let imgs = slide.images.compactMap { loadCGImage(path: $0, maxPx: maxThumbPx) }
         let gridGap: CGFloat = imgs.count > 14 ? 5.5 * globalScale : (imgs.count >= 5 ? 7.0 * globalScale : 9.0 * globalScale)
         let cells = computeWaterfallOrBentoCells(images: imgs, stage: layoutM.stageRect, gap: gridGap)
-        let contentOverlay = buildPlaybillContentOverlay(w: W, h: H, slide: slide)
+        let contentOverlay = buildPlaybillContentOverlay(w: W, h: H, slide: slide, layout: layoutM, emblem: emblemImg)
 
         let dur = max(0.2, slide.end_time - slide.start_time)
         let scrollWindow = min(0.38, max(0.16, dur * 0.38))
         let flashFrames = max(1, Int((slide.is_drop == true ? 0.26 : 0.16) * Double(FPS)))
-        let edgeFadeFrames = max(1, Int(0.35 * Double(FPS)))
+        let edgeFadeFrames = max(1, Int(0.28 * Double(FPS)))
 
         for f in 0..<nFrames {
             let prog = CGFloat(f) / CGFloat(max(1, nFrames - 1))
             let elapsed = Double(f) / Double(FPS)
 
-            // Only fade from black on slide 0 entrance, and fade to black on the final slide's exit to outro!
+            // Smooth arrival only on slide 0; final day stays 100% solid so velvet drapes sweep right over it!
             var edgeFade: CGFloat = 1.0
             if idx == 0 && f < edgeFadeFrames {
-                edgeFade = CGFloat(f + 1) / CGFloat(edgeFadeFrames)
-            } else if idx == totalSlides - 1 && (nFrames - 1 - f) < edgeFadeFrames {
-                edgeFade = CGFloat(nFrames - f) / CGFloat(edgeFadeFrames)
+                edgeFade = 0.35 + 0.65 * CGFloat(f + 1) / CGFloat(edgeFadeFrames)
             }
 
             let scrollRaw = CGFloat(min(1.0, max(0.0, elapsed / scrollWindow)))
@@ -2217,7 +3078,7 @@ for (idx, slide) in cfg.slides.enumerated() {
             let beatFlash = flashRaw * flashRaw * CGFloat(slide.impact)
             let tSec = Double(frameIdx) / Double(FPS)
 
-            appendFrame { ctx in
+            appendFrame { ctx, lyric in
                 drawMasqueradeSlideFrame(
                     ctx: ctx,
                     w: CGFloat(W),
@@ -2232,8 +3093,37 @@ for (idx, slide) in cfg.slides.enumerated() {
                     continuousCursor: continuousCursor,
                     timeSec: tSec,
                     edgeCurtainFade: edgeFade,
-                    beatFlash: beatFlash
+                    beatFlash: beatFlash,
+                    lyric: lyric,
+                    layout: layoutM
                 )
+            }
+
+            // Capture final frame of the last day so velvet drapes sweep smoothly CLOSED over it!
+            if idx == totalSlides - 1 && f == nFrames - 1 {
+                if let snapCtx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    snapCtx.setFillColor(AMColors.voidBg)
+                    snapCtx.fill(CGRect(x: 0, y: 0, width: CGFloat(W), height: CGFloat(H)))
+                    drawMasqueradeSlideFrame(
+                        ctx: snapCtx,
+                        w: CGFloat(W),
+                        h: CGFloat(H),
+                        allSlides: cfg.slides,
+                        currentIndex: idx,
+                        imgs: imgs,
+                        cells: cells,
+                        contentOverlay: contentOverlay,
+                        slideProg: 1.0,
+                        elapsedSec: elapsed,
+                        continuousCursor: CGFloat(idx),
+                        timeSec: tSec,
+                        edgeCurtainFade: 1.0,
+                        beatFlash: 0.0,
+                        lyric: nil,
+                        layout: layoutM
+                    )
+                    lastDaySnapshot = snapCtx.makeImage()
+                }
             }
         }
     }
@@ -2245,36 +3135,55 @@ for (idx, slide) in cfg.slides.enumerated() {
     }
 }
 
-// 3. Closing Masquerade Curtain (to total_duration — ZERO top-right flicker!)
-let finalFrame = max(Int(frameIdx) + Int(2.5 * Double(FPS)), Int(round(cfg.total_duration * Double(FPS))))
+// 3. Post-Last-Day Velvet Curtain Close-and-Open Interlude -> Silent Lingering Ending Card (holds bright to the VERY LAST FRAME!)
+let finalFrame = max(Int(frameIdx) + Int(4.0 * Double(FPS)), Int(round(cfg.total_duration * Double(FPS))))
 let outroFrames = max(1, finalFrame - Int(frameIdx))
-let outroFadeIn = max(1, Int(0.7 * Double(FPS)))
-let outroFadeOut = max(1, Int(1.5 * Double(FPS)))
 let oTitle = (cfg.outro_title?.isEmpty == false) ? cfg.outro_title! : "终幕致谢"
 let oSub = (cfg.outro_subtitle?.isEmpty == false) ? cfg.outro_subtitle! : "愿下一幕的星光与旅程，依然炽热"
 let oStats = (cfg.outro_stats?.isEmpty == false) ? cfg.outro_stats! : "未完待续"
 
+let closeEndSec = 0.68
+let holdEndSec = 0.88
+let openEndSec = 1.66
+
 for f in 0..<outroFrames {
     autoreleasepool {
-        let aIn = min(1.0, CGFloat(f) / CGFloat(outroFadeIn))
-        let aOut = min(1.0, CGFloat(outroFrames - 1 - f) / CGFloat(outroFadeOut))
-        let alpha = min(aIn, aOut)
-        let cProg = CGFloat(f) / CGFloat(max(1, outroFrames - 1))
+        let elapsed = Double(f) / Double(FPS)
         let tSec = Double(frameIdx) / Double(FPS)
-        appendFrame { ctx in
-            drawCurtainCard(
-                ctx: ctx,
-                w: CGFloat(W),
-                h: CGFloat(H),
-                title: oTitle,
-                subtitle: oSub,
-                stats: oStats,
-                avatar: nil,
-                timeSec: tSec,
-                curtainProgress: cProg,
-                alpha: alpha,
-                isOutro: true
-            )
+        appendFrame { ctx, _ in
+            if elapsed < closeEndSec {
+                // Phase A: Crimson velvet drapes smoothly sweep CLOSED over the last day!
+                if let snap = lastDaySnapshot {
+                    ctx.draw(snap, in: CGRect(x: 0, y: 0, width: CGFloat(W), height: CGFloat(H)))
+                }
+                let p = CGFloat(elapsed / closeEndSec)
+                let closeAmt = p * p * (3.0 - 2.0 * p)
+                drawVelvetDrapes(ctx: ctx, w: CGFloat(W), h: CGFloat(H), closeAmount: closeAmt, scale: globalScale)
+            } else if elapsed < holdEndSec {
+                // Phase B: Brief dramatic closed-curtain pause
+                drawVelvetDrapes(ctx: ctx, w: CGFloat(W), h: CGFloat(H), closeAmount: 1.0, scale: globalScale)
+            } else {
+                // Phase C: Curtains part OPEN to reveal the Silent Lingering Ending Card, then hold 100% visible until end!
+                let revealP = CGFloat(min(1.0, (elapsed - holdEndSec) / 1.35))
+                drawEndingCard(
+                    ctx: ctx,
+                    w: CGFloat(W),
+                    h: CGFloat(H),
+                    title: oTitle,
+                    subtitle: oSub,
+                    stats: oStats,
+                    emblem: emblemImg,
+                    outroBg: outroBgImg,
+                    stamps: outroStampImgs,
+                    timeSec: tSec,
+                    revealProgress: revealP
+                )
+                if elapsed < openEndSec {
+                    let p = CGFloat((elapsed - holdEndSec) / (openEndSec - holdEndSec))
+                    let closeAmt = 1.0 - (1.0 - pow(1.0 - p, 3.0))
+                    drawVelvetDrapes(ctx: ctx, w: CGFloat(W), h: CGFloat(H), closeAmount: closeAmt, scale: globalScale)
+                }
+            }
         }
     }
 }
@@ -2292,7 +3201,7 @@ if writer.status != .completed {
 if hasBGM, let bgm = cfg.bgm_path {
     print("PROGRESS 94")
     fflush(stdout)
-    let ok = mixAudio(videoUrl: rawVideoUrl, audioUrl: URL(fileURLWithPath: bgm), finalUrl: outUrl)
+    let ok = mixAudio(videoUrl: rawVideoUrl, audioUrl: URL(fileURLWithPath: bgm), finalUrl: outUrl, offsetSec: cfg.bgm_offset ?? 0.0, maxDurationSec: cfg.bgm_end ?? cfg.outro_start)
     try? FileManager.default.removeItem(at: rawVideoUrl)
     if !ok {
         fputs("Audio mix failed\n", stderr)
