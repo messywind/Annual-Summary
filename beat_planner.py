@@ -26,6 +26,8 @@ COVER_BG_IMG_PATH = os.path.join(ASSETS_DIR, 'prima_aurora_kv2.webp')
 OUTRO_BG_IMG_PATH = os.path.join(ASSETS_DIR, 'prima_aurora_kv1.webp')
 FOOTPRINT_MAP_PATH = os.path.join(ASSETS_DIR, 'footprint_map.jpg')
 STAMPS_DIR = os.path.join(ASSETS_DIR, 'stamps')
+BAND_PATHS = [os.path.join(ASSETS_DIR, 'band', name + '.mov')
+              for name in ('amoris', 'timoris', 'doloris', 'mortis', 'oblivionis')]
 INTRO_STAMP_FILES = ['sakiko-1.png', 'uika-1.png', 'mutsumi-1.png', 'umiri-1.png', 'nyamu-1.png']
 OUTRO_STAMP_FILES = ['tomori-1.png', 'anon-1.png', 'raana-1.png', 'soyo-1.png', 'taki-1.png']
 
@@ -773,6 +775,7 @@ def build_video_config(
         'cover_bg_path': COVER_BG_IMG_PATH if os.path.exists(COVER_BG_IMG_PATH) else '',
         'outro_bg_path': OUTRO_BG_IMG_PATH if os.path.exists(OUTRO_BG_IMG_PATH) else '',
         'footprint_map_path': FOOTPRINT_MAP_PATH if os.path.exists(FOOTPRINT_MAP_PATH) else '',
+        'intro_band': BAND_PATHS if all(map(os.path.isfile, BAND_PATHS)) else [],
         'intro_stamps': intro_stamps,
         'outro_stamps': outro_stamps,
         'bgm_path': bgm,
